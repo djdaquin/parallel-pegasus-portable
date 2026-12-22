@@ -36,6 +36,7 @@ export declare class JobRun {
     constructor(source: Source, name: string, dir: string, offset: number, log: (line: string) => void);
     get priority(): number;
     get key(): string;
+    noteRunBy(): void;
     typeOf(id: string): TaskType;
     private loadFanOut;
     fanOutTask(fo: RunnerFanOut, i: number): string;

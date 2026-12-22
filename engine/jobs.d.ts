@@ -43,8 +43,10 @@ export type RunState = {
 export type JobState = {
     taken_in: string;
     runs: Record<string, RunState>;
+    submission?: string;
 };
 export declare const impliedFile: (job: string) => string;
+export declare const dismissedFile: (job: string) => string;
 export declare const stateFile: (job: string) => string;
 export declare const taskDir: (job: string, state: TaskState) => string;
 export declare const taskFile: (job: string, state: TaskState, id: string) => string;
@@ -54,6 +56,8 @@ export declare const tryDir: (job: string, id: string, n: number) => string;
 export declare const readRolledUp: (job: string) => TaskFile[];
 export declare const partialDir: (s: Source, name: string) => string;
 export declare const partialsIn: (s: Source) => string[];
+export declare const submissionOf: (job: string) => string | undefined;
+export declare const isOurs: (s: Source, job: string) => boolean;
 export declare function jobsIn(s: Source, place: JobPlace): string[];
 export declare function whereIsName(s: Source, name: string): string | null;
 export declare function tail(file: string, lines: number): string;

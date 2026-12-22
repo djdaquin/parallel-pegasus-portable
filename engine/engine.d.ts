@@ -1,9 +1,10 @@
-import { type Steering } from './control.ts';
-import type { Settings } from './settings.ts';
+import { type Answer, type Steering, type Submission } from './control.ts';
+import { type Settings } from './settings.ts';
 export type EngineOptions = {
     run: string;
     settings: Settings;
     steer: (engine: Engine) => Steering;
+    answer?: (submission: Submission, answer: Answer) => void;
     untilDone?: boolean;
     log?: (line: string) => void;
 };
@@ -21,6 +22,8 @@ export declare class Engine {
     private stopping;
     private restarting;
     private exiting;
+    private failed;
+    outcome: string;
     private lastError;
     private lastBeat;
     private short;
@@ -42,13 +45,16 @@ export declare class Engine {
     private stateOf;
     private mayStart;
     private followSources;
+    private abandon;
     private closeIfLeft;
     private uses;
     private refresh;
     private open;
     release(id: string): void;
     retry(id: string, name: string): void;
+    dismiss(id: string, name: string): void;
     private takeIn;
+    private placeOf;
     private jobsOf;
     private prepare;
     private load;
@@ -75,6 +81,7 @@ export declare class Engine {
     private hasRoomForFirst;
     private assign;
     private startRunner;
+    private canRun;
     private hasRoom;
     private feed;
     private flush;

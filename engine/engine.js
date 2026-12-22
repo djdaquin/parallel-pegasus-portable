@@ -8,12 +8,17 @@ import { extname, join } from 'node:path';
 import { runCommand } from "./commands.js";
 import { acquireLock, releaseLock, RESTART_CODE, runFiles, TAKES_IN } from "./control.js";
 import { checkImplied, definitionsStamp, fillCommand, fillEnv, isKeptOpen, loadSource, NAME_RE, needsOf, takesOf, workerOf } from "./definitions.js";
-import { appendLine, ensureDir, listDir, move, readJson, removeTree, stamp, tryReadJson, writeJson } from "./files.js";
-import { anyIn, nextIn, takeIn, undoPartials } from "./intake.js";
+import { appendLine, ensureDir, listDir, move, readJson, removeTree, samePath, stamp, tryReadJson, writeJson } from "./files.js";
+import { anyIn, dismiss, nextIn, takeIn, undoPartials } from "./intake.js";
 import { JobRun } from "./job-run.js";
-import { impliedFile, jobsIn, stateFile, tryDir, workDir, writeErrorText } from "./jobs.js";
+import { impliedFile, jobsIn, stateFile, tryDir, whereIsName, workDir, writeErrorText } from "./jobs.js";
 import { layOut } from "./layout.js";
 import { isAlive, keepAwake, killTree } from "./platform.js";
+import { openEnded } from "./settings.js";
+const counter = (s, name) => `${s.root}:${name}`;
+// What a task lacks, as people read it.
+const named = (s, k) => (k.startsWith(counter(s, '')) ? `${s.submitted ? '' : `${s.key}:`}${k.slice(counter(s, '').length)}` : k);
+const again = (s) => (s.submitted ? 'Submit it again.' : 'Drop its job file in again.');
 const EPSILON = 1e-9;
 const WORKER = join(import.meta.dirname, `worker${extname(import.meta.filename)}`);
 export class Engine {
@@ -30,6 +35,8 @@ export class Engine {
     stopping = false;
     restarting = false;
     exiting = false;
+    failed = new Set(); // the jobs that failed or were refused, less those that finished after all
+    outcome = ''; // why it exited, in a line
     lastError = '';
     lastBeat = 0;
     short = []; // the ready tasks last tick found no room for
@@ -61,6 +68,7 @@ export class Engine {
     abort(reason, code) {
         if (this.exiting)
             return;
+        this.outcome = reason;
         this.log(`stopping now: ${reason}`);
         for (const s of this.sources) {
             s.intake?.kill();
@@ -164,8 +172,10 @@ export class Engine {
             return;
         if (this.stopping) {
             rmSync(this.files.stop, { force: true });
-            this.log(`asked to ${this.restarting ? 'restart' : 'stop'}: what ran has finished`);
-            this.exit(this.restarting ? RESTART_CODE : 0);
+            const left = this.jobs.size + this.sources.reduce((n, s) => n + s.waiting.size, 0);
+            this.outcome = `asked to ${this.restarting ? 'restart' : 'stop'}: what ran has finished${left ? `, ${left} ${left === 1 ? 'job is' : 'jobs are'} left` : ''}`;
+            this.log(this.outcome);
+            this.exit(this.restarting ? RESTART_CODE : this.o.untilDone && (left || this.failed.size) ? 1 : 0);
         }
         else if (this.o.untilDone)
             this.exitWhenDone();
@@ -186,53 +196,77 @@ export class Engine {
             s.trouble = text;
         }
     }
-    // A private run's end: every job done, or nothing left that could ever start.
+    // A private run's end: every job over, or nothing left that could ever start.
     exitWhenDone() {
-        const held = this.sources.filter((s) => s.broken ?? s.held);
-        if (held.length) {
-            for (const s of held)
-                this.log(`${s.ref.id} is held: ${s.broken ?? s.held}`);
-            this.exit(1);
+        const end = (code, why) => { this.outcome = why; this.log(why); this.exit(code); };
+        const held = this.sources.find((s) => s.broken ?? s.held);
+        if (held) {
+            end(1, `${held.ref.id} is held: ${held.broken ?? held.held}`);
         }
         else if (this.short.length && ![...this.workers.values()].some((w) => w.runner) && !(this.takesIn && this.sources.some((s) => anyIn(s.source)))) {
-            for (const { t, for: why } of this.short)
-                this.log(`${t.job.key}: task ${t.id} can never start here: it waits for ${why}`);
-            this.exit(1);
+            const never = this.short.map(({ t, for: why }) => `${t.job.key}: task ${t.id} can never start here: it waits for ${why}`);
+            for (const line of never.slice(1))
+                this.log(line);
+            end(1, never[0]);
         }
         else if (!this.jobs.size && this.sources.every((s) => !s.waiting.size && !(this.takesIn && anyIn(s.source)))) {
-            this.log('every job is done');
-            this.exit(0);
+            if (this.failed.size)
+                end(1, `failed: ${[...this.failed].join(', ')}`);
+            else
+                end(0, 'every job finished');
         }
     }
     // ---------- the sources it serves ----------
     stateOf(s) {
-        return this.sources.find((x) => x.ref.id === s.id);
+        return this.sources.find((x) => x.ref.id === s.key);
     }
     // Whether tasks of a source may start, room aside.
     mayStart(s) {
         return !this.stopping && !this.exiting && this.steering.on && s.ref.on && !s.broken && !s.held;
     }
     followSources() {
+        let left = false;
+        for (const s of this.sources)
+            if (!s.leaving && !this.steering.sources.some((r) => r.id === s.ref.id && r.path === s.ref.path))
+                s.leaving = left = true;
+        // A submitted folder is left with a job still there only when the folder is gone.
+        if (left)
+            for (const s of this.sources)
+                if (s.leaving && !s.ref.registered && (this.uses(s) || this.jobsOf(s).length || s.waiting.size))
+                    this.abandon(s);
         for (const ref of this.steering.sources) {
             const s = this.sources.find((x) => x.ref.id === ref.id);
-            if (!s)
+            // One folder is served once: what it was called before is closed first.
+            if (!s && !this.sources.some((x) => x.leaving && samePath(x.ref.path, ref.path)))
                 this.sources.push({ ref, source: null, stamp: '', looked: 0, broken: null, trouble: '', leaving: false, intake: null, prepared: 'no', preparing: null, step: null, held: null, waiting: new Map() });
-            else if (s.ref.path === ref.path) {
+            else if (s?.ref.path === ref.path) {
                 s.ref = ref;
                 s.leaving = false;
                 for (const j of this.jobsOf(s))
                     j.offset = ref.priority_offset;
             }
         }
-        for (const s of this.sources)
-            if (!this.steering.sources.some((r) => r.id === s.ref.id && r.path === s.ref.path))
-                s.leaving = true;
+    }
+    // Ends what runs of a source whose folder is gone, writing nothing there.
+    abandon(s) {
+        this.log(`${s.ref.id} is gone: its jobs end`);
+        s.intake?.kill();
+        s.step?.kill();
+        for (const w of [...this.workers.values()]) {
+            if (w.busy?.job.source.key !== s.ref.id && w.runner?.source.key !== s.ref.id)
+                continue;
+            this.kill(w);
+            removeTree(w.dir);
+        }
+        for (const j of this.jobsOf(s))
+            this.jobs.delete(j.key);
+        s.waiting.clear();
     }
     closeIfLeft(s) {
         if (!s.leaving || this.uses(s) || (!(s.broken ?? s.held) && (s.waiting.size || this.jobsOf(s).length)))
             return;
         for (const w of this.workers.values())
-            if (w.runner?.source.id === s.ref.id) {
+            if (w.runner?.source.key === s.ref.id) {
                 w.runner.draining = true;
                 return;
             }
@@ -247,7 +281,7 @@ export class Engine {
     }
     // Whether anything of a source runs now.
     uses(s) {
-        return !!s.intake || s.prepared === 'running' || [...this.workers.values()].some((w) => w.busy?.job.source.id === s.ref.id || (w.runner?.held.size && w.runner.source.id === s.ref.id));
+        return !!s.intake || s.prepared === 'running' || [...this.workers.values()].some((w) => w.busy?.job.source.key === s.ref.id || (w.runner?.held.size && w.runner.source.key === s.ref.id));
     }
     // Looks at a source's definitions, now or each heartbeat, while no job of it runs, and loads them when they changed.
     // One that can't be served is looked at again until it can: what it misses may not be in its own files.
@@ -259,9 +293,9 @@ export class Engine {
         if (s.source && !s.broken && stamp === s.stamp)
             return;
         try {
-            const source = loadSource(s.ref.path, this.o.settings);
-            if (source.id !== s.ref.id)
-                throw new Error(`its manifest's id is now '${source.id}': unregister ${s.ref.id}, then register it again`);
+            const source = loadSource(s.ref.path, this.o.settings, s.ref);
+            if (source.id !== s.ref.project)
+                throw new Error(`its manifest's id is now '${source.id}': ${s.ref.registered ? `unregister ${s.ref.id}, then register it again` : `put '${s.ref.project}' back, or submit a job by the new one`}`);
             this.open(s, source);
             if (s.broken)
                 this.log(`${s.ref.id} is served again`);
@@ -314,21 +348,48 @@ export class Engine {
         move(from, join(s.folders.in, name));
         this.log(`${id}/${name} is put back for another go`);
     }
+    // Takes a failed job out of what is shown.
+    dismiss(id, name) {
+        const s = this.sources.find((x) => x.ref.id === id)?.source;
+        if (!s)
+            throw new Error(`${id} isn't served now`);
+        if (!NAME_RE.test(name) || !jobsIn(s, 'error').includes(name))
+            throw new Error(`${id} has no failed job '${name}'`);
+        dismiss(join(s.folders.error, name));
+        this.log(`${id}/${name} is dismissed`);
+    }
     // ---------- taking jobs in, starting and closing them ----------
     // Intake takes nothing of the machine and waits for no room, so a bad job file is refused soon after it is dropped
     // however busy the queue is. It goes on while a stop waits for what runs. Job files wait only while the queue is off or
     // the allowance TAKES_IN is.
     takeIn(s) {
-        if (!s.source || s.intake)
+        if (s.intake)
             return;
-        if (this.steering.on && this.takesIn && !s.leaving && (!this.stopping || this.tasksRun())) {
-            const path = nextIn(s.source, this.cfg.intake_settle_ms);
+        const opens = this.steering.on && this.takesIn && !s.leaving && (!this.stopping || this.tasksRun());
+        const submission = opens ? this.steering.submissions.find((x) => x.source === s.ref.id && existsSync(x.file)) ?? null : null;
+        // Whoever submits is there to be told, so a source that can't be served refuses it instead of keeping it waiting.
+        if (submission && s.broken)
+            this.o.answer?.(submission, { refused: [s.broken] });
+        if (!s.source)
+            return;
+        if (opens) {
+            const path = submission?.file ?? nextIn(s.source, this.cfg.intake_settle_ms);
             if (path && !s.broken)
                 this.refresh(s, true);
-            const run = path && !s.broken ? takeIn(s.source, path, this.o.settings, this.log) : null;
+            const over = (name, refused) => {
+                if (submission)
+                    this.o.answer?.(submission, refused ? { refused } : this.placeOf(s.source, s.ref, name));
+                else if (refused)
+                    this.failed.add(name);
+            };
+            const run = path && !s.broken ? takeIn(s.source, path, submission, this.o.settings, this.log, over) : null;
             if (run) {
                 s.intake = run;
-                void run.done.catch((e) => this.log(`intake of ${s.ref.id}: ${e.message}`)).finally(() => { s.intake = null; });
+                void run.done.catch((e) => {
+                    this.log(`intake of ${s.ref.id}: ${e.message}`);
+                    if (submission)
+                        this.o.answer?.(submission, { refused: [e.message] });
+                }).finally(() => { s.intake = null; });
             }
         }
         const names = jobsIn(s.source, 'pending');
@@ -343,7 +404,7 @@ export class Engine {
                 s.waiting.set(n, { implied: readJson(impliedFile(dir)), state: readJson(stateFile(dir)) });
             }
             catch (e) {
-                this.toError(s.source, n, dir, [`its folder can't be read: ${e.message}`], ['Drop its job file in again.']);
+                this.toError(s.source, n, dir, [`its folder can't be read: ${e.message}`], [again(s.source)]);
             }
         }
         const jobs = this.jobsOf(s).length;
@@ -352,8 +413,17 @@ export class Engine {
         if (s.prepared === 'yes' && !s.waiting.size && !s.intake && !jobs)
             s.prepared = 'no';
     }
+    // Where a job just taken in stands: its priority in the one order, and the jobs not over that are ahead of it.
+    placeOf(source, ref, name) {
+        const priorityOf = (j, s, r) => (j.priority ?? s.manifest.default_priority) + r.priority_offset;
+        const at = whereIsName(source, name);
+        const priority = priorityOf(readJson(impliedFile(at)), source, ref);
+        const waiting = this.sources.flatMap((s) => (s.source ? [...s.waiting].filter(([n]) => s.ref !== ref || n !== name).map(([, w]) => priorityOf(w.implied, s.source, s.ref)) : []));
+        const running = [...this.jobs.values()].filter((j) => !j.failed && !(j.source === source && j.name === name)).map((j) => j.priority);
+        return { source: ref.id, priority, ahead: [...waiting, ...running].filter((p) => p >= priority).length };
+    }
     jobsOf(s) {
-        return [...this.jobs.values()].filter((j) => j.source.id === s.ref.id);
+        return [...this.jobs.values()].filter((j) => j.source.key === s.ref.id);
     }
     // Runs a source's prepare steps in order. One that fails holds the source.
     async prepare(s, source) {
@@ -363,11 +433,11 @@ export class Engine {
                 s.prepared = 'no';
                 return;
             }
-            this.log(`${source.id}: preparing: ${p.name}`);
+            this.log(`${source.key}: preparing: ${p.name}`);
             s.preparing = p.name;
             let failure;
             try {
-                s.step = runCommand(source, p.command, {}, p.timeout_s, (l) => this.log(`[${source.id} ${p.name}] ${l}`));
+                s.step = runCommand(source, p.command, {}, p.timeout_s, (l) => this.log(`[${source.key} ${p.name}] ${l}`));
                 const r = await s.step.done;
                 failure = r.ok ? null : r.reason;
             }
@@ -379,7 +449,7 @@ export class Engine {
             if (failure !== null) {
                 s.held = `${p.name} failed: ${failure}`;
                 s.prepared = 'no';
-                this.log(`${source.id} is held: ${s.held}`);
+                this.log(`${source.key} is held: ${s.held}`);
                 return;
             }
         }
@@ -395,6 +465,7 @@ export class Engine {
             const job = new JobRun(s, name, dir, ref.priority_offset, this.log);
             what = checkImplied(s, name, job.implied, this.o.settings);
             if (!what.length) {
+                job.noteRunBy();
                 this.jobs.set(job.key, job);
                 return true;
             }
@@ -402,7 +473,7 @@ export class Engine {
         catch (e) {
             what = [`its folder can't be read: ${e.message}`];
         }
-        this.toError(s, name, dir, what, ['Drop its job file in again.']);
+        this.toError(s, name, dir, what, [again(s)]);
         return false;
     }
     toError(s, name, dir, what, fix) {
@@ -411,7 +482,8 @@ export class Engine {
             move(dest, `${dest}.${stamp()}`); // an older refusal of the same name
         writeErrorText(dir, what, fix);
         move(dir, dest);
-        this.log(`${s.id}/${name} failed: ${what[0]}`);
+        this.failed.add(name);
+        this.log(`${s.key}/${name} failed: ${what[0]}`);
     }
     // Makes a job's next tasks, and closes it once it is complete, or has failed and nothing of it runs.
     advance(job) {
@@ -456,6 +528,7 @@ export class Engine {
         else
             removeTree(job.dir);
         this.jobs.delete(job.key);
+        this.failed.delete(job.name);
         this.log(`${job.key} finished`);
     }
     // ---------- workers ----------
@@ -579,7 +652,7 @@ export class Engine {
     }
     // ---------- choosing what runs ----------
     amounts(s, takes) {
-        return Object.fromEntries(Object.entries(takes).map(([k, n]) => [k in s.counters ? `${s.id}:${k}` : k, n]));
+        return Object.fromEntries(Object.entries(takes).map(([k, n]) => [k in s.counters ? counter(s, k) : k, n]));
     }
     used() {
         const used = {};
@@ -666,7 +739,7 @@ export class Engine {
             const takes = this.amounts(s, takesOf(s, t.type));
             const never = Object.keys(takes).find((k) => takes[k] > (limits[k] ?? 0) + EPSILON);
             if (never) {
-                this.short.push({ t, for: `a higher limit of ${never}` });
+                this.short.push({ t, for: `a higher limit of ${named(s, never)}` });
                 continue;
             }
             if (t.type.exclusive && inUse()) {
@@ -693,7 +766,7 @@ export class Engine {
                     if (takes[k] > 0 && !missing.includes(k))
                         missing.push(k);
             if (missing.length) {
-                this.short.push({ t, for: missing.join(', ') });
+                this.short.push({ t, for: missing.map((k) => named(s, k)).join(', ') });
                 noRoom.push({ t, lacks: missing });
                 for (const k of missing)
                     reserved.add(k);
@@ -726,9 +799,10 @@ export class Engine {
         }
     }
     // Every runner when an exclusive task waits; else, one at a time, a runner that holds what a waiting task lacks and
-    // works for a lower priority than it (an idle one works for none).
+    // works for a lower priority than it (an idle one works for none). A runner that could run a waiting task itself is
+    // kept for it: it isn't drained for that task, nor for one behind it.
     drain(all, noRoom) {
-        const runners = [...this.workers.values()].filter((w) => w.runner && !w.runner.ending);
+        let runners = [...this.workers.values()].filter((w) => w.runner && !w.runner.ending);
         if (all) {
             for (const w of runners)
                 w.runner.draining = true;
@@ -739,6 +813,7 @@ export class Engine {
         const priority = (w) => Math.max(-Infinity, ...[...w.runner.held.values()].map((h) => h.job.priority));
         runners.sort((a, b) => priority(a) - priority(b) || a.runner.held.size - b.runner.held.size);
         for (const { t, lacks } of noRoom) {
+            runners = runners.filter((x) => !this.canRun(x.runner, t));
             const w = runners.find((x) => priority(x) < t.job.priority && lacks.some((k) => (x.runner.takes[k] ?? 0) > 0));
             if (!w)
                 continue;
@@ -753,14 +828,12 @@ export class Engine {
         waiting.sort((a, b) => b.priority - a.priority || a.state.taken_in.localeCompare(b.state.taken_in));
         const top = Math.max(-Infinity, ...[...this.jobs.values()].filter((j) => !j.failed).map((j) => j.priority));
         for (const { s, source, name, implied, state, priority } of waiting) {
-            if (implied.serial_by != null && this.jobsOf(s).some((j) => j.implied.serial_by === implied.serial_by))
-                continue;
             if (priority <= top && !this.hasRoomForFirst(source, implied, state, lacks))
                 continue;
             move(join(source.folders.pending, name), join(source.folders.running, name));
             s.waiting.delete(name);
             if (this.load(s, name))
-                this.log(`${source.id}/${name} started (priority ${priority})`);
+                this.log(`${source.key}/${name} started (priority ${priority})`);
             return true;
         }
         return false;
@@ -800,14 +873,17 @@ export class Engine {
         w.runner = { source: s, type, wt, takes: this.amounts(s, wt.takes), seq, log, since: now, held: new Map(), sent: 0, told: new Map(), progress: now, lastAnswer: now, idleSince: now, draining: false, ending: false, lines: [] };
         this.log(`runner ${w.id} of ${type} started`);
     }
-    // Whether a runner may be given a task: its worker type's, and the task's share still fits (one alone always does).
+    // Whether a task is of a runner's worker type, and the runner still takes tasks.
+    canRun(r, t) {
+        return !r.draining && !r.ending && r.source === t.job.source && r.type === workerOf(t.type);
+    }
+    // Whether a runner may be given a task now: what it holds, the running one included, adds up to less than one worker.
+    // The task's own share doesn't matter.
     hasRoom(r, t) {
-        if (r.draining || r.ending || r.source !== t.job.source || r.type !== workerOf(t.type))
-            return false;
-        let full = t.type.share;
+        let full = 0;
         for (const h of r.held.values())
             full += h.share;
-        return !r.held.size || full <= 1 + EPSILON;
+        return this.canRun(r, t) && full < 1 - EPSILON;
     }
     feed(w, { job, id, type }) {
         const r = w.runner;
@@ -862,17 +938,17 @@ export class Engine {
         const beat = {
             pid: process.pid, at: iso(this.lastBeat), stopping: this.stopping, restarting: this.restarting, stopped,
             on: this.steering.on, preset: this.steering.preset, preset_changed: this.steering.preset_changed,
-            resources: Object.fromEntries(Object.entries(this.o.settings.resources).map(([k, total]) => [k, { total, limit: this.steering.limits[k] ?? total, used: used[k] ?? 0 }])),
+            resources: Object.fromEntries(Object.entries(this.o.settings.resources).map(([k, total]) => [k, { total, limit: this.steering.limits[k] ?? total, used: used[k] ?? 0, open_ended: openEnded(k) }])),
             allowances: this.steering.allowances,
             sources: this.sources.map(({ ref, source: s, preparing, broken, held }) => ({
                 ...ref, name: s?.manifest.name ?? ref.id, preparing, held: broken ?? held,
-                counters: Object.fromEntries(Object.entries(s?.counters ?? {}).map(([k, size]) => [k, { size, used: used[`${ref.id}:${k}`] ?? 0 }])),
+                counters: Object.fromEntries(Object.entries(s?.counters ?? {}).map(([k, size]) => [k, { size, used: used[counter(s, k)] ?? 0 }])),
             })),
-            waiting: this.short.map(({ t, for: why }) => ({ source: t.job.source.id, job: t.job.name, task: t.id, for: why })),
+            waiting: this.short.map(({ t, for: why }) => ({ source: t.job.source.key, job: t.job.name, task: t.id, for: why })),
             workers: [...this.workers.values()].map(({ id, proc, busy: b, runner: r }) => ({
                 id, pid: proc.pid ?? -1,
-                task: b && { source: b.job.source.id, job: b.job.name, task: b.task, try: b.try, since: iso(b.since) },
-                runner: r && { source: r.source.id, type: r.type, since: iso(r.since), holding: r.held.size, draining: r.draining || r.ending },
+                task: b && { source: b.job.source.key, job: b.job.name, task: b.task, try: b.try, since: iso(b.since) },
+                runner: r && { source: r.source.key, type: r.type, since: iso(r.since), holding: r.held.size, draining: r.draining || r.ending },
             })),
         };
         writeJson(this.files.beat, beat);

@@ -32,6 +32,7 @@ export type Status = {
     resources: EngineBeat['resources'];
     allowances: Record<string, boolean>;
     sources: (EngineBeat['sources'][number] & {
+        label: string;
         in: number;
         jobs: Record<JobPlace, number>;
     })[];

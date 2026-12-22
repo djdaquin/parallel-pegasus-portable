@@ -1,4 +1,4 @@
-import type { Steering } from './control.ts';
+import { type Answer, type SourceRef, type Steering, type Submission } from './control.ts';
 import { type Source } from './definitions.ts';
 import type { Engine } from './engine.ts';
 import { type Settings } from './settings.ts';
@@ -36,8 +36,22 @@ export type Request = {
     id: string;
     on: boolean;
 } | {
+    do: 'project';
+    id: string;
+    on: boolean;
+} | {
     do: 'retry';
     id: string;
+    job: string;
+} | {
+    do: 'dismiss';
+    id: string;
+    job: string;
+} | {
+    do: 'submit';
+    id: string;
+    path: string;
+    project: string;
     job: string;
 };
 export declare const homeFiles: (home: string) => {
@@ -46,22 +60,31 @@ export declare const homeFiles: (home: string) => {
     run: string;
     controls: string;
     requests: string;
+    submits: string;
 };
 export declare function readConfig(home: string): Config;
 export declare function register(home: string, path: string, offset: number | undefined): Source;
 export declare function unregister(home: string, id: string): void;
-export declare function checkRequest(r: Request, c: Config): string | null;
+export declare function checkRequest(r: Request, c: Config, sources: SourceRef[]): string | null;
 export declare function sendRequest(home: string, r: Request): void;
+export declare function submit(home: string, path: string, project: string, job: string, text: string): string;
+export declare function takeAnswer(home: string, id: string): Answer | null;
 export declare class Service {
     readonly home: string;
     readonly settings: Settings;
     private config;
     private controls;
     private seen;
+    private looked;
+    private missing;
     private now;
     constructor(home: string);
+    clean(): void;
     steer: (engine: Engine) => Steering;
+    answer: (s: Submission, answer: Answer) => void;
     steering(): Steering;
+    private fileOf;
+    private forget;
     presets(): Presets;
     private limitsOf;
     private configStamp;

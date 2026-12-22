@@ -90,7 +90,7 @@ In a kind, its tasks are the single item of a fan-out ([runner fan-out](operator
 
 ### The two numbers
 
-- **`share`** (task type): the part of one worker a task fills. With 0.25 a worker holds up to four tasks. It still runs them **one at a time**; the rest are waiting in it, so it never sits idle between tasks. Start another worker sooner with a larger share. A fair start: a task's time divided by the worker's start time, at most 1.
+- **`share`** (task type): how much of one worker a task fills. A worker is given the next task, whatever its share, while what it holds adds up to less than 1. With 0.25 it holds up to four tasks. It still runs them **one at a time**; the rest are waiting in it, so it never sits idle between tasks. With 1 or more, nothing waits behind the task while it runs. A larger share also starts another worker sooner. A fair start: a task's time divided by the worker's start time, which may be above 1.
 - **`linger_s`** (worker type): how long the last worker stays open with nothing to do, in case more comes. About its start time is enough: meanwhile it holds what it takes.
 
 How many workers there are isn't a setting: another starts when tasks are ready that none has room for, and what it takes fits.

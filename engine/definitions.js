@@ -30,7 +30,7 @@
 //   command         replaces the manifest's task.command (not on a kept-open worker)
 //   takes           a process type only, and needed there: { <machine resource or counter>: amount }
 //   needs           [allowance]
-//   share           a kept-open worker's type only, and needed there: the part of one worker a task takes, up to 1
+//   share           a kept-open worker's type only, and needed there: how much of one worker a task fills. It may be above 1
 //   timeout_s       how long a try may run; on a kept-open worker, how long it may hold tasks without finishing one
 //   retries         failed tries allowed after the first
 //   low_priority    run at low process priority (a kept-open worker type sets its own)
@@ -43,7 +43,8 @@
 //   parts?          [{ name, type, ...its own fields }]
 //   items           { pre, parts: { <part type>: [item] }, post } (layout.ts)
 //   task_types      { <type>: task type }, one for every type its items name
-//   serial_by?      a string: jobs of the source with the same one run one at a time
+//   run_by          { manifest, hash }: the manifest's full path and its contents' SHA-256. The engine adds it, never intake
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { listDir, readJson, tryReadJson } from "./files.js";
@@ -158,8 +159,8 @@ function checkTaskType(where, t, s, machine, problems) {
     if (worker === 'light' && !((machine.resources.light ?? 0) >= 1))
         problems.push(`${where}: the machine has no light slot`);
     if (kept) {
-        if (!(typeof t.share === 'number' && t.share > 0 && t.share <= 1))
-            problems.push(`${where}: a kept-open worker's type needs share, a number above 0, at most 1`);
+        if (!(typeof t.share === 'number' && t.share > 0))
+            problems.push(`${where}: a kept-open worker's type needs share, a number above 0`);
         for (const k of ['exclusive', 'command', 'low_priority'])
             if (t[k] !== undefined)
                 problems.push(`${where}: ${k} isn't for a kept-open worker's type`);
@@ -270,8 +271,9 @@ function checkItems(where, items, parts, typeOf, s, problems) {
 }
 const MANIFEST_KEYS = ['contract', 'id', 'name', 'folders', 'job_kinds', 'task_types', 'intake', 'task', 'worker_types', 'counters', 'prepare', 'default_priority', 'on_failed_task'];
 const FOLDERS = ['in', 'pending', 'running', 'error', 'run'];
+const naming = (id, as) => ({ id, key: as?.id ?? id, submitted: as ? !as.registered : false });
 // Loads a source and checks everything it defines against the machine. Throws with every problem found.
-export function loadSource(path, machine) {
+export function loadSource(path, machine, as) {
     const root = resolve(path);
     const file = join(root, MANIFEST);
     if (!existsSync(file))
@@ -309,7 +311,7 @@ export function loadSource(path, machine) {
     const used = Object.values(folders).filter((p) => p !== null);
     if (new Set(used).size !== used.length)
         problems.push('folders: two of them are the same');
-    const s = { id: m.id, root, manifest: m, folders, counters: {}, workerTypes: {} };
+    const s = { ...naming(m.id, as), root, manifest: m, folders, counters: {}, workerTypes: {} };
     if (m.counters !== undefined && !isObject(m.counters))
         problems.push('counters must be { <name>: <size>, … }');
     else
@@ -433,15 +435,20 @@ export function definitionsStamp(path) {
 }
 // A source as its manifest has it, unchecked: enough to read its jobs' files, never to run them. Null when the
 // manifest doesn't even say where they are.
-export function peekSource(path) {
+export function peekSource(path, as) {
     const root = resolve(path);
     const m = tryReadJson(join(root, MANIFEST), null);
     if (!isObject(m) || !isObject(m.folders) || !FOLDERS.every((k) => typeof m.folders[k] === 'string'))
         return null;
     const folders = { done: null, ...Object.fromEntries(Object.entries(m.folders).map(([k, p]) => [k, join(root, String(p))])) };
-    return { id: m.id, root, manifest: m, folders, counters: isObject(m.counters) ? m.counters : {}, workerTypes: isObject(m.worker_types) ? m.worker_types : {} };
+    return { ...naming(m.id, as), root, manifest: m, folders, counters: isObject(m.counters) ? m.counters : {}, workerTypes: isObject(m.worker_types) ? m.worker_types : {} };
 }
-const IMPLIED_KEYS = ['source', 'name', 'kind', 'priority', 'memo', 'settings', 'carried', 'parts', 'items', 'task_types', 'serial_by'];
+const IMPLIED_KEYS = ['source', 'name', 'kind', 'priority', 'memo', 'settings', 'carried', 'parts', 'items', 'task_types', 'run_by'];
+// What a job is run by, for its implied job.
+export function runBy(s) {
+    const manifest = join(s.root, MANIFEST);
+    return { manifest, hash: createHash('sha256').update(readFileSync(manifest)).digest('hex') };
+}
 // Everything wrong with an implied job of this name, [] when it can run.
 export function checkImplied(source, name, j, machine) {
     const problems = [];
@@ -459,8 +466,6 @@ export function checkImplied(source, name, j, machine) {
         problems.push(`${at}: priority must be a number`);
     if (j.memo != null && typeof j.memo !== 'string')
         problems.push(`${at}: memo must be a string`);
-    if (j.serial_by != null && typeof j.serial_by !== 'string')
-        problems.push(`${at}: serial_by must be a string`);
     for (const k of ['settings', 'carried'])
         if (j[k] !== undefined && !isObject(j[k]))
             problems.push(`${at}: ${k} must be an object`);

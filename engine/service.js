@@ -6,27 +6,35 @@
 //   parallel_pegasus.local.json   this machine's own values, laid over the defaults key by key, and its sources:
 //                                 { machine?, presets?, scheduler?, sources: { <id>: { path, priority_offset } } }
 //   run/                          the engine's runtime folder (control.ts), and here also:
-//   run/controls.json             Controls: what was moved, kept over a restart. Only the service writes it
+//   run/controls.json             Controls: what was moved and submitted, kept over a restart. Only the service writes it
 //   run/requests/<time>.json      Request: one per control command, removed once it is done
+//   run/submits/<id>/<job>.json   a submitted job file, until it is taken in or refused. The command puts it there before
+//                                 its request
+//   run/submits/<id>.json         Answer (control.ts): what came of it, for the command, which removes it
 //
-// A preset, all of it optional: limits (a resource it leaves out is at its total), allowances, and on, for the whole
-// queue. An allowance or on it leaves out stays as it is.
+// A preset, all of it optional: limits (a resource it leaves out is at its total, and only an open-ended one, see
+// settings.ts, goes over it), allowances, and on, for the whole queue. An allowance or on it leaves out stays as it is.
 //
 // The config's sources and presets are read again whenever a file of it changes; its machine and scheduler at a start.
-import { rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { isObject, loadSource, NAME_RE, peekSource } from "./definitions.js";
-import { listDir, readJson, stamp, tryReadJson, writeJson } from "./files.js";
+import { findSource } from "./control.js";
+import { isObject, loadSource, MANIFEST, NAME_RE, peekSource } from "./definitions.js";
+import { isDir, listDir, readJson, removeTree, samePath, stamp, tryReadJson, writeJson, writeText } from "./files.js";
+import { waitingIn } from "./intake.js";
 import { jobsIn } from "./jobs.js";
-import { settingsFrom } from "./settings.js";
-const START = { on: true, preset: null, limits: {}, allowances: {}, sources_off: [] };
+import { openEnded, settingsFrom } from "./settings.js";
+const START = { on: true, preset: null, limits: {}, allowances: {}, sources_off: [], submitted: {}, submissions: [] };
+const STALE_MS = 24 * 3600 * 1000; // what a submit command that was cut short left is removed after this long
 export const homeFiles = (home) => ({
     shared: join(home, 'parallel_pegasus.json'),
     local: join(home, 'parallel_pegasus.local.json'),
     run: join(home, 'run'),
     controls: join(home, 'run', 'controls.json'),
     requests: join(home, 'run', 'requests'),
+    submits: join(home, 'run', 'submits'),
 });
+const readControls = (home) => ({ ...START, ...tryReadJson(homeFiles(home).controls, {}) });
 // ---------- the config ----------
 function readConfigFile(file, keys, missing, problems) {
     let c;
@@ -127,6 +135,8 @@ export function register(home, path, offset) {
         if (id !== source.id && same)
             throw new Error(`${source.root} is already registered, as '${id}': unregister that first`);
     }
+    if (Object.keys(readControls(home).submitted).some((p) => samePath(p, source.root)))
+        throw new Error(`${source.root} has a submitted job that isn't over: wait for it to finish, or retry or dismiss it, then register`);
     writeSources(home, (all) => { all[source.id] = { path: source.root, priority_offset: offset ?? all[source.id]?.priority_offset ?? 0 }; });
     return source;
 }
@@ -143,17 +153,27 @@ export function unregister(home, id) {
 }
 // ---------- requests ----------
 // What is wrong with a request, null when it can be done.
-export function checkRequest(r, c) {
-    const oneOf = (what, name, all) => (Object.hasOwn(all, name) ? null : `there is no ${what} '${name}' (there is ${Object.keys(all).join(', ') || 'none'})`);
+export function checkRequest(r, c, sources) {
+    const oneOf = (what, name, all) => {
+        const names = Array.isArray(all) ? all : Object.keys(all);
+        return names.includes(name) ? null : `there is no ${what} '${name}' (there is ${names.join(', ') || 'none'})`;
+    };
+    const source = (id) => oneOf('source', id, sources.map((s) => s.id));
     switch (r.do) {
         case 'preset': return oneOf('preset', r.name, c.presets);
         case 'limit': {
             const total = c.settings.resources[r.resource];
-            return oneOf('resource', r.resource, c.settings.resources) ?? (r.amount >= 0 && r.amount <= total ? null : `${r.resource} takes a number from 0 to its total, ${total}`);
+            const unknown = oneOf('resource', r.resource, c.settings.resources);
+            if (unknown || openEnded(r.resource))
+                return unknown ?? (Number.isInteger(r.amount) && r.amount >= 0 ? null : `${r.resource} takes a whole number, 0 or more`);
+            return r.amount >= 0 && r.amount <= total ? null : `${r.resource} takes a number from 0 to its total, ${total}`;
         }
         case 'allow': return oneOf('allowance', r.allowance, c.settings.allowances);
-        case 'source': return oneOf('source', r.id, c.sources);
-        case 'retry': return oneOf('source', r.id, c.sources) ?? (NAME_RE.test(r.job) ? null : `'${r.job}' can't be a job's name`);
+        case 'source': return source(r.id);
+        case 'project': return oneOf('project', r.id, [...new Set(sources.map((s) => s.project))]);
+        case 'retry':
+        case 'dismiss': return source(r.id) ?? (NAME_RE.test(r.job) ? null : `'${r.job}' can't be a job's name`);
+        case 'submit': return /^[\w-]+$/.test(r.id) && NAME_RE.test(r.job) ? null : `'${r.job}' can't be a job's name: use letters, digits, - and _, at most 64`;
         case 'queue': return null;
         default: return `it can't do '${String(r.do)}'`;
     }
@@ -162,6 +182,22 @@ let asked = 0;
 export function sendRequest(home, r) {
     writeJson(join(homeFiles(home).requests, `${stamp()}-${process.pid}-${asked++}.json`), r);
 }
+const answerFile = (home, id) => join(homeFiles(home).submits, `${id}.json`);
+// Hands the service a job file's text, as a job of a folder. Returns the submission's id.
+export function submit(home, path, project, job, text) {
+    const id = `${stamp()}-${process.pid}`;
+    writeText(join(homeFiles(home).submits, id, `${job}.json`), text);
+    sendRequest(home, { do: 'submit', id, path, project, job });
+    return id;
+}
+// What came of a submission, null while it waits. Once read it is gone.
+export function takeAnswer(home, id) {
+    const file = answerFile(home, id);
+    const answer = tryReadJson(file, null);
+    if (answer)
+        rmSync(file, { force: true });
+    return answer;
+}
 // ---------- steering ----------
 export class Service {
     home;
@@ -169,21 +205,38 @@ export class Service {
     config;
     controls;
     seen;
+    looked = 0; // when the submitted folders were last looked through
+    missing = new Map(); // since when a submitted folder has no manifest
     now;
     constructor(home) {
         this.home = home;
         this.seen = this.configStamp();
         this.config = readConfig(home);
         this.settings = this.config.settings;
-        this.controls = { ...START, ...tryReadJson(homeFiles(home).controls, {}) };
+        this.controls = readControls(home);
         this.now = this.steering();
+    }
+    // Removes what submit commands that were cut short left behind.
+    clean() {
+        const { submits } = homeFiles(this.home);
+        for (const n of listDir(submits)) {
+            const at = statSync(join(submits, n), { throwIfNoEntry: false })?.mtimeMs ?? Infinity;
+            if (Date.now() - at > STALE_MS && !this.controls.submissions.some((x) => x.id === n))
+                removeTree(join(submits, n));
+        }
     }
     // What the engine asks for each tick: does what was requested meanwhile, and says how things stand.
     steer = (engine) => {
         const reread = this.rereadConfig(engine.log);
-        if (this.doRequests(engine) || reread)
+        const asked = this.doRequests(engine);
+        if (this.forget() || asked || reread)
             this.now = this.steering();
         return this.now;
+    };
+    // Told by the engine. The answer is written first: a crash before the file goes only has it asked and answered again.
+    answer = (s, answer) => {
+        writeJson(answerFile(this.home, s.id), answer);
+        removeTree(join(homeFiles(this.home).submits, s.id));
     };
     // How things stand by the config and the controls.
     steering() {
@@ -193,17 +246,68 @@ export class Service {
         const p = preset === null ? undefined : this.config.presets[preset];
         const differs = (want, have) => Object.keys(want).some((k) => k in have && want[k] !== have[k]);
         const changed = !!p && (differs(this.limitsOf(p.limits ?? {}), limits) || differs(p.allowances ?? {}, allowances) || (p.on ?? on) !== on);
+        const isOn = (id) => !sources_off.includes(id);
+        const registered = Object.entries(this.config.sources).map(([id, s]) => ({ id, project: id, registered: true, path: resolve(s.path), priority_offset: s.priority_offset, on: isOn(id) }));
+        const submitted = Object.entries(this.controls.submitted).map(([path, project]) => ({ id: path, project, registered: false, path, priority_offset: this.config.sources[project]?.priority_offset ?? 0, on: isOn(path) }));
         return {
             on, preset, preset_changed: changed, limits, allowances,
-            sources: Object.entries(this.config.sources).map(([id, s]) => ({ id, path: resolve(s.path), priority_offset: s.priority_offset, on: !sources_off.includes(id) })),
+            sources: [...registered, ...submitted],
+            submissions: this.controls.submissions.map((x) => ({ ...x, file: this.fileOf(x) })).filter((x) => existsSync(x.file)),
         };
+    }
+    fileOf(s) { return join(homeFiles(this.home).submits, s.id, `${s.name}.json`); }
+    // Drops the submissions that are over, and the submitted folders with nothing of them left: at once when the folder is
+    // gone, and otherwise looked at each heartbeat. One that has only lost its manifest gets as long as an engine does.
+    // Returns whether any was dropped.
+    forget() {
+        const { submitted, submissions } = this.controls;
+        if (!submissions.length && !Object.keys(submitted).length)
+            return false;
+        const waiting = submissions.filter((x) => existsSync(this.fileOf(x)));
+        const { heartbeat_ms, engine_dead_after_ms } = this.settings.scheduler;
+        const look = Date.now() - this.looked >= heartbeat_ms;
+        if (look)
+            this.looked = Date.now();
+        const isGone = (path) => {
+            if (!isDir(path))
+                return true;
+            if (existsSync(join(path, MANIFEST))) {
+                this.missing.delete(path);
+                return false;
+            }
+            if (!this.missing.has(path))
+                this.missing.set(path, Date.now());
+            return Date.now() - this.missing.get(path) > engine_dead_after_ms;
+        };
+        const isOver = (ref) => {
+            if (waiting.some((x) => x.source === ref.id))
+                return false;
+            const s = peekSource(ref.id, ref);
+            return !!s && !waitingIn(s).length && ['pending', 'running', 'error'].every((p) => !jobsIn(s, p).length);
+        };
+        const gone = Object.keys(submitted).filter(isGone);
+        const over = look ? Object.keys(submitted).filter((p) => !gone.includes(p) && isOver({ id: p, registered: false })) : [];
+        const known = (id) => id in this.config.sources || (id in submitted && !gone.includes(id) && !over.includes(id));
+        const kept = waiting.filter((x) => {
+            if (known(x.source))
+                return true;
+            this.answer({ ...x, file: this.fileOf(x) }, { refused: [`${x.source} is gone`] });
+            return false;
+        });
+        if (!gone.length && !over.length && kept.length === submissions.length)
+            return false;
+        for (const p of [...gone, ...over])
+            this.missing.delete(p);
+        this.controls = { ...this.controls, submissions: kept, submitted: Object.fromEntries(Object.entries(submitted).filter(([p]) => known(p))), sources_off: this.controls.sources_off.filter(known) };
+        writeJson(homeFiles(this.home).controls, this.controls);
+        return true;
     }
     // Every preset as it would set things.
     presets() {
         return Object.fromEntries(Object.entries(this.config.presets).map(([name, p]) => [name, { limits: this.limitsOf(p.limits ?? {}), allowances: p.allowances ?? {}, on: p.on ?? null }]));
     }
     limitsOf(set) {
-        return Object.fromEntries(Object.entries(this.settings.resources).map(([k, total]) => [k, Math.min(total, set[k] ?? total)]));
+        return Object.fromEntries(Object.entries(this.settings.resources).map(([k, total]) => [k, openEnded(k) ? set[k] ?? total : Math.min(total, set[k] ?? total)]));
     }
     configStamp() {
         const { shared, local } = homeFiles(this.home);
@@ -236,7 +340,7 @@ export class Service {
         for (const n of names) {
             try {
                 const r = readJson(join(requests, n));
-                const wrong = isObject(r) ? checkRequest(r, { ...this.config, settings: this.settings }) : 'it must be an object';
+                const wrong = isObject(r) ? checkRequest(r, { ...this.config, settings: this.settings }, this.steering().sources) : 'it must be an object';
                 if (wrong)
                     throw new Error(wrong);
                 this.apply(r, engine);
@@ -259,7 +363,7 @@ export class Service {
         }
         else if (r.do === 'limit') {
             const { [r.resource]: _, ...limits } = c.limits;
-            if (r.amount < this.settings.resources[r.resource])
+            if (r.amount !== this.settings.resources[r.resource])
                 limits[r.resource] = r.amount;
             this.controls = { ...c, limits };
         }
@@ -267,13 +371,25 @@ export class Service {
             this.controls = { ...c, allowances: { ...c.allowances, [r.allowance]: r.on } };
         else if (r.do === 'queue')
             this.controls = { ...c, on: r.on };
-        else if (r.do === 'source') {
-            this.controls = { ...c, sources_off: [...c.sources_off.filter((id) => id !== r.id && id in this.config.sources), ...(r.on ? [] : [r.id])] };
+        else if (r.do === 'source' || r.do === 'project') {
+            const { sources } = this.steering();
+            const ids = r.do === 'source' ? [r.id] : sources.filter((s) => s.project === r.id).map((s) => s.id);
+            this.controls = { ...c, sources_off: [...c.sources_off.filter((id) => !ids.includes(id) && sources.some((s) => s.id === id)), ...(r.on ? [] : ids)] };
             if (r.on)
-                engine.release(r.id);
+                for (const id of ids)
+                    engine.release(id);
         }
-        else
+        else if (r.do === 'submit') {
+            const ref = findSource(this.steering().sources, r.path);
+            const source = ref?.id ?? r.path;
+            if (c.submissions.some((x) => x.id === r.id))
+                return; // done before a crash kept the request from going
+            this.controls = { ...c, submissions: [...c.submissions, { id: r.id, source, name: r.job }], submitted: ref?.registered ? c.submitted : { ...c.submitted, [source]: r.project } };
+        }
+        else if (r.do === 'retry')
             engine.retry(r.id, r.job);
+        else
+            engine.dismiss(r.id, r.job);
     }
     get run() { return homeFiles(this.home).run; }
 }

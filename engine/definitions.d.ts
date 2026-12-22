@@ -66,7 +66,10 @@ export type ImpliedJob = {
     parts?: Part[];
     items: Items;
     task_types: Record<string, TaskType>;
-    serial_by?: string | null;
+    run_by?: {
+        manifest: string;
+        hash: string;
+    };
 };
 export type Machine = {
     resources: Record<string, number>;
@@ -74,6 +77,8 @@ export type Machine = {
 };
 export type Source = {
     id: string;
+    key: string;
+    submitted: boolean;
     root: string;
     manifest: Manifest;
     folders: Record<Exclude<Folder, 'done'>, string> & {
@@ -91,7 +96,13 @@ export declare const needsOf: (s: Pick<Source, "workerTypes">, t: TaskType) => s
 export declare function fill(text: string, values: Record<string, string>): string;
 export declare function fillCommand(source: Pick<Source, 'root'>, command: Command, values: Record<string, string>): Command;
 export declare function fillEnv(source: Source, values: Record<string, string>): Record<string, string>;
-export declare function loadSource(path: string, machine: Machine): Source;
+type Named = {
+    id: string;
+    registered: boolean;
+};
+export declare function loadSource(path: string, machine: Machine, as?: Named): Source;
 export declare function definitionsStamp(path: string): string;
-export declare function peekSource(path: string): Source | null;
+export declare function peekSource(path: string, as?: Named): Source | null;
+export declare function runBy(s: Source): NonNullable<ImpliedJob['run_by']>;
 export declare function checkImplied(source: Source, name: string, j: unknown, machine: Machine): string[];
+export {};

@@ -48,7 +48,7 @@ List what the source has today: job kinds, task types with their costs and timeo
 | Tiny bookkeeping tasks | `"worker": "light"` |
 | Shows a window, takes focus | `needs` |
 | Setup before the queue starts | `prepare`. It runs each time the source goes from idle to working, so it must end at once when nothing changed |
-| "These jobs must not overlap" | `serial_by` on the implied job |
+| "These jobs must not overlap" | Nothing: jobs never wait for each other. They prepare what they add without holding anything; one last task takes a `counters` entry, reads what is shared as it is then, picks the next version number and adds to it, or fails and changes nothing when the results no longer fit. To run one job after another, drop the second once the first is done |
 | Green, yellow, red modes | Nothing: the owner sets them for the whole machine |
 
 ## 2. Get the engine
@@ -132,7 +132,7 @@ npx parallel-pegasus run --source .              # this source alone, on a small
 npx parallel-pegasus status --source . --json    # jobs, tries, failures
 ```
 
-`run` exits with 0 even when a job failed, so tests check the status or the job's folder. Try at least: a job of each kind, a refused file, a failing task with its retry, and a stop in the middle (Ctrl+C) followed by another run. To retry in a private run, move the job's folder from `error` back into `in`. `--resource threads=4` and the like change the budget.
+`run` exits with 0 only when every job finished, and with 1 when one failed or was refused. Try at least: a job of each kind, a refused file, a failing task with its retry, and a stop in the middle (Ctrl+C) followed by another run. To retry in a private run, move the job's folder from `error` back into `in`. `--resource threads=4` and the like change the budget.
 
 Move the source's queue tests onto private runs, each on a throwaway copy with small jobs.
 

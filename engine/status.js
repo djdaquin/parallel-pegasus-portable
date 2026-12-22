@@ -8,6 +8,7 @@ import { listDir, readJson, tryReadJson } from "./files.js";
 import { fanInFile, impliedFile, jobsIn, readRolledUp, stateFile, tail, taskDir, TASK_STATES, tryDir } from "./jobs.js";
 import { waitingIn } from "./intake.js";
 import { layOut } from "./layout.js";
+import { openEnded } from "./settings.js";
 const LOG_LINES = 40;
 const ENGINE_LOG_LINES = 300;
 const ENGINE_LOG_BYTES = 128 * 1024; // the log only grows, so no more than this of its end is read
@@ -74,23 +75,25 @@ function jobStatus(s, offset, place, name, beat) {
     for (const [key, rs] of Object.entries(state.runs))
         if (rs.kind === 'runner')
             tasks.to_come += entriesOf(dir, key) - (byFanOut.get(key) ?? 0);
-    const mine = beat?.sources.find((x) => x.id === s.id);
-    const waits = mine?.held ?? (beat && !beat.on ? 'the queue to be on' : mine && !mine.on ? 'its source to be on' : null) ?? (mine?.preparing ? `${mine.preparing} to finish` : beat?.waiting.find((w) => w.source === s.id && w.job === name)?.for);
+    const mine = beat?.sources.find((x) => x.id === s.key);
+    const waits = mine?.held ?? (beat && !beat.on ? 'the queue to be on' : mine && !mine.on ? 'its source to be on' : null) ?? (mine?.preparing ? `${mine.preparing} to finish` : beat?.waiting.find((w) => w.source === s.key && w.job === name)?.for);
     return {
-        source: s.id, name, kind: j.kind, memo: j.memo ?? null, state: place, taken_in: state.taken_in, priority: (j.priority ?? s.manifest.default_priority) + offset, tasks,
+        source: s.key, name, kind: j.kind, memo: j.memo ?? null, state: place, taken_in: state.taken_in, priority: (j.priority ?? s.manifest.default_priority) + offset, tasks,
         time_left_s: place === 'running' ? timeLeft(dir, state, all) : null,
         waits_for: ['pending', 'running'].includes(place) && !tasks.running ? waits ?? null : null,
     };
 }
 const changedAt = (path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
-// The folders in `error` that never became a job.
+// The folders in `error` that never became a job. A refused submission leaves none.
 function refusedOf(s) {
+    if (s.submitted)
+        return [];
     return listDir(s.folders.error).flatMap((name) => {
         const dir = join(s.folders.error, name);
         if (existsSync(impliedFile(dir)))
             return [];
         const error = errorText(dir);
-        return error === null ? [] : [{ source: s.id, name, at: new Date(changedAt(join(dir, 'error.txt'))).toISOString(), error }];
+        return error === null ? [] : [{ source: s.key, name, at: new Date(changedAt(join(dir, 'error.txt'))).toISOString(), error }];
     });
 }
 function errorText(dir) {
@@ -113,15 +116,28 @@ export function readDefinitions(s) {
         }),
     };
 }
+// Each source's label. Submitted folders whose manifest and folder have the same name get parent folders until they differ.
+function labelsOf(sources) {
+    const parts = (path) => path.split(/[\\/]/).filter(Boolean);
+    const at = (x, depth) => (x.ref.registered ? x.name : `${x.name} · ${parts(x.ref.path).slice(-depth).join('/')}`);
+    return new Map(sources.map((x) => {
+        let depth = 1;
+        while (depth < parts(x.ref.path).length && sources.some((y) => y !== x && at(y, depth) === at(x, depth)))
+            depth++;
+        return [x.ref.id, at(x, depth)];
+    }));
+}
 // What a worker is doing, in words.
-const doing = (w) => (w.task ? `${w.task.source}/${w.task.job} ${w.task.task}` : w.runner ? `${w.runner.source}'s ${w.runner.type} runner, holding ${w.runner.holding}${w.runner.draining ? ', draining' : ''}` : 'nothing');
+const doing = (w, called) => (w.task ? `${called(w.task.source)}/${w.task.job} ${w.task.task}` : w.runner ? `${called(w.runner.source)}'s ${w.runner.type} runner, holding ${w.runner.holding}${w.runner.draining ? ', draining' : ''}` : 'nothing');
 // Everything, or with `only` one source's part of it: its jobs, its workers and itself. The machine is always whole.
 export function readStatus({ run, steering, totals, presets, deadAfterMs }, only) {
     const last = tryReadJson(runFiles(run).beat, null);
     const beat = lockHolder(run, deadAfterMs) !== null ? last : null;
     const now = beat ?? steering;
-    const refs = (beat?.sources ?? steering.sources).filter((s) => !only || s.id === only);
-    const opened = refs.map((ref) => ({ ref, source: peekSource(ref.path) }));
+    const all = (beat?.sources ?? steering.sources).map((ref) => ({ ref, source: peekSource(ref.path, ref) }));
+    const labels = labelsOf(all.map(({ ref, source }) => ({ ref, name: source?.manifest.name ?? ref.project })));
+    const called = (id) => (all.find((x) => x.ref.id === id)?.ref.registered ? id : labels.get(id) ?? id);
+    const opened = all.filter(({ ref }) => !only || ref.id === only);
     const jobs = [];
     const places = ['running', 'pending', 'error', 'done'];
     const counts = new Map();
@@ -146,13 +162,13 @@ export function readStatus({ run, steering, totals, presets, deadAfterMs }, only
     const busy = (beat?.workers ?? []).filter((w) => w.task || w.runner?.holding);
     return {
         engine: { up: !!beat, pid: beat?.pid ?? null, heartbeat: last?.at ?? null },
-        queue: { on: now.on, preset: now.preset, preset_changed: now.preset_changed, state, waiting_on: ['running', 'down'].includes(state) ? [] : busy.map(doing), asked: listDir(join(run, 'requests')).length },
+        queue: { on: now.on, preset: now.preset, preset_changed: now.preset_changed, state, waiting_on: ['running', 'down'].includes(state) ? [] : busy.map((w) => doing(w, called)), asked: listDir(join(run, 'requests')).length },
         presets,
-        resources: beat?.resources ?? Object.fromEntries(Object.entries(totals).map(([k, total]) => [k, { total, limit: steering.limits[k] ?? total, used: 0 }])),
+        resources: beat?.resources ?? Object.fromEntries(Object.entries(totals).map(([k, total]) => [k, { total, limit: steering.limits[k] ?? total, used: 0, open_ended: openEnded(k) }])),
         allowances: now.allowances,
         sources: opened.map(({ ref, source: s }) => ({
-            preparing: null, held: s ? null : `it has no manifest that can be read (${ref.path})`, name: s?.manifest.name ?? ref.id,
-            counters: Object.fromEntries(Object.entries(s?.counters ?? {}).map(([k, size]) => [k, { size, used: 0 }])), ...ref, in: s ? waitingIn(s).length : 0, jobs: counts.get(ref.id),
+            preparing: null, held: s ? null : `it has no manifest that can be read (${ref.path})`, name: s?.manifest.name ?? ref.project, label: labels.get(ref.id),
+            counters: Object.fromEntries(Object.entries(s?.counters ?? {}).map(([k, size]) => [k, { size, used: 0 }])), ...ref, in: (s ? waitingIn(s).length : 0) + steering.submissions.filter((x) => x.source === ref.id).length, jobs: counts.get(ref.id),
         })),
         jobs,
         refused: opened.flatMap(({ source: s }) => (s ? refusedOf(s) : [])).sort((a, b) => b.at.localeCompare(a.at)),
@@ -208,6 +224,7 @@ export function readLog(run) {
 const span = (s) => (s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
 export function statusText(s) {
     const { queue: q } = s;
+    const called = (id) => { const x = s.sources.find((y) => y.id === id); return x && !x.registered ? x.label : id; };
     const lines = [s.engine.up ? `The engine is up (process ${s.engine.pid})${q.state === 'running' ? '' : `, ${q.state}`}` : 'The engine is not running'];
     if (q.preset)
         lines.push(`  preset: ${q.preset}${q.preset_changed ? ', changed since' : ''}`);
@@ -221,17 +238,17 @@ export function statusText(s) {
         lines.push(`  allowances off: ${off.join(', ')}`);
     for (const x of s.sources)
         if (!x.on || x.held || x.preparing)
-            lines.push(`  ${x.id}: ${[!x.on && 'off', x.held && `held: ${x.held}`, x.preparing && `preparing: ${x.preparing}`].filter(Boolean).join(', ')}`);
+            lines.push(`  ${called(x.id)}: ${[!x.on && 'off', x.held && `held: ${x.held}`, x.preparing && `preparing: ${x.preparing}`].filter(Boolean).join(', ')}`);
     if (!q.waiting_on.length)
         for (const w of s.workers)
             if (w.task || w.runner)
-                lines.push(`  ${w.id}: ${doing(w)}`);
+                lines.push(`  ${w.id}: ${doing(w, called)}`);
     for (const j of s.jobs) {
         const t = j.tasks;
-        lines.push(`${j.state.padEnd(8)} ${j.source}/${j.name} (${j.kind}, priority ${j.priority}): ${t.done} done, ${t.running} running, ${t.pending + t.to_come} ready${t.failed ? `, ${t.failed} failed` : ''}${j.time_left_s === null ? '' : `, about ${span(j.time_left_s)} left`}${j.waits_for ? `; waits for ${j.waits_for}` : ''}`);
+        lines.push(`${j.state.padEnd(8)} ${called(j.source)}/${j.name} (${j.kind}, priority ${j.priority}): ${t.done} done, ${t.running} running, ${t.pending + t.to_come} ready${t.failed ? `, ${t.failed} failed` : ''}${j.time_left_s === null ? '' : `, about ${span(j.time_left_s)} left`}${j.waits_for ? `; waits for ${j.waits_for}` : ''}`);
     }
     for (const r of s.refused)
-        lines.push(`refused  ${r.source}/${r.name}: ${r.error.split('\n')[1]?.trim() ?? ''}`);
+        lines.push(`refused  ${called(r.source)}/${r.name}: ${r.error.split('\n')[1]?.trim() ?? ''}`);
     if (q.asked)
         lines.push(`${q.asked} asked for and not done yet`);
     if (!s.jobs.length)

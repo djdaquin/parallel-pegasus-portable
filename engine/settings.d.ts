@@ -16,6 +16,7 @@ export type Settings = {
     allowances: Record<string, boolean>;
     scheduler: Scheduler;
 };
+export declare const openEnded: (resource: string) => boolean;
 export type SettingsInput = {
     resources?: Record<string, number>;
     allowances?: Record<string, boolean>;

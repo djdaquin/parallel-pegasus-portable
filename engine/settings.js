@@ -5,6 +5,8 @@
 import { join } from 'node:path';
 import { readJson } from "./files.js";
 import { isObject } from "./definitions.js";
+// Light slots stand for nothing the machine has, so their total is only where their limit starts: it may be set higher.
+export const openEnded = (resource) => resource === 'light';
 const defaults = () => readJson(join(import.meta.dirname, 'defaults.json'));
 export const privateSettings = (...over) => settingsFrom(defaults().private_run, ...over);
 // A machine and the default timings, with each of `over` laid over them. Throws with every problem.

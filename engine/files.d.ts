@@ -8,5 +8,6 @@ export declare function readJsonLines<T>(file: string): T[];
 export declare function move(from: string, to: string): void;
 export declare function listDir(dir: string): string[];
 export declare function isDir(p: string): boolean;
+export declare function samePath(a: string, b: string): boolean;
 export declare function removeTree(p: string): void;
 export declare function stamp(d?: Date): string;

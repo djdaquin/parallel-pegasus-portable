@@ -3,7 +3,7 @@
 // Whoever wants something writes a file; only the engine acts on it. The service's own files: service.ts.
 import { closeSync, openSync, rmSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ensureDir, tryReadJson, writeJson } from "./files.js";
+import { ensureDir, samePath, tryReadJson, writeJson } from "./files.js";
 import { hostName, isAlive } from "./platform.js";
 export const runFiles = (run) => ({
     beat: join(run, 'engine.json'),
@@ -17,6 +17,8 @@ const lockFile = (run) => join(run, 'engine.lock');
 export const RESTART_CODE = 75; // the engine's exit code when it was asked to restart
 // The one allowance the engine itself needs: while it is off, job files wait untouched in their source's `in`.
 export const TAKES_IN = 'takes_in_new_jobs';
+// The source of a name: what the engine calls it, or any spelling of its path.
+export const findSource = (sources, name) => sources.find((s) => s.id === name) ?? sources.find((s) => samePath(s.path, name));
 // Who holds a source's lock, null when nobody does. A live process id could be a reused one, so the holder's
 // heartbeat must be fresh too.
 export function lockHolder(sourceRun, deadAfterMs) {

@@ -3,7 +3,7 @@
 // and records each try's end. What runs when is the engine's business (engine.ts).
 import { appendFileSync, closeSync, cpSync, existsSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { isKeptOpen } from "./definitions.js";
+import { isKeptOpen, runBy } from "./definitions.js";
 import { appendLine, ensureDir, listDir, readJson, tryReadJson, writeJson, writeText } from "./files.js";
 import { fanInFile, impliedFile, readRolledUp, stateFile, taskDir, taskFile, TASK_STATES, tryDir, workDir, } from "./jobs.js";
 import { layOut } from "./layout.js";
@@ -67,7 +67,15 @@ export class JobRun {
     }
     // Its place in the one order.
     get priority() { return (this.implied.priority ?? this.source.manifest.default_priority) + this.offset; }
-    get key() { return `${this.source.id}/${this.name}`; }
+    get key() { return `${this.source.key}/${this.name}`; }
+    // Its source may have changed since the job was taken in, or last went on.
+    noteRunBy() {
+        const by = runBy(this.source);
+        if (JSON.stringify(by) === JSON.stringify(this.implied.run_by))
+            return;
+        this.implied = { ...this.implied, run_by: by };
+        writeJson(impliedFile(this.dir), this.implied);
+    }
     typeOf(id) { return this.implied.task_types[this.tasks.get(id).file.type]; }
     // A runner fan-out from its files. A crash mid-append leaves a torn last line: it is ended, so the next one starts
     // clean, and its task runs again. A task whose line was written but whose file didn't move is done.
@@ -436,7 +444,7 @@ export class JobRun {
             if (given)
                 fix.add(given);
         }
-        fix.add(`To go on, move this folder back into ${this.source.manifest.folders.in}: its done tasks are kept, the rest start over.`);
+        fix.add(`To go on, ${this.source.submitted ? 'use the retry command' : `move this folder back into ${this.source.manifest.folders.in}`}: its done tasks are kept, the rest start over.`);
         return { what, fix: [...fix] };
     }
 }

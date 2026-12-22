@@ -10,9 +10,24 @@ export declare const RESTART_CODE = 75;
 export declare const TAKES_IN = "takes_in_new_jobs";
 export type SourceRef = {
     id: string;
+    project: string;
+    registered: boolean;
     path: string;
     priority_offset: number;
     on: boolean;
+};
+export type Submission = {
+    id: string;
+    source: string;
+    name: string;
+    file: string;
+};
+export type Answer = {
+    source: string;
+    priority: number;
+    ahead: number;
+} | {
+    refused: string[];
 };
 export type Steering = {
     on: boolean;
@@ -21,7 +36,9 @@ export type Steering = {
     limits: Record<string, number>;
     allowances: Record<string, boolean>;
     sources: SourceRef[];
+    submissions: Submission[];
 };
+export declare const findSource: (sources: SourceRef[], name: string) => SourceRef | undefined;
 export type WorkerView = {
     id: string;
     pid: number;
@@ -53,6 +70,7 @@ export type EngineBeat = {
         total: number;
         limit: number;
         used: number;
+        open_ended: boolean;
     }>;
     allowances: Record<string, boolean>;
     sources: (SourceRef & {

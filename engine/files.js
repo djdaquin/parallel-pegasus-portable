@@ -1,8 +1,8 @@
 // File helpers the whole engine uses. Every write goes to a temporary name and is renamed into place, so a reader
 // never sees half a file; renames retry briefly, because Windows refuses one while another program (a virus
 // scanner, an indexer) has a file in it open.
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
 let tmpCounter = 0;
 export function ensureDir(dir) {
     mkdirSync(dir, { recursive: true });
@@ -87,6 +87,16 @@ export function isDir(p) {
     catch {
         return false;
     }
+}
+// Whether two paths name one folder, however each is spelled.
+export function samePath(a, b) {
+    const real = (p) => { try {
+        return realpathSync.native(resolve(p));
+    }
+    catch {
+        return resolve(p);
+    } };
+    return resolve(a) === resolve(b) || real(a) === real(b);
 }
 export function removeTree(p) {
     rmSync(p, { recursive: true, force: true, maxRetries: 5 });
