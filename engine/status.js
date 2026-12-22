@@ -1,6 +1,6 @@
 // The status output: what the engine and its jobs are doing, read from files alone, so it works whether or not the
 // engine is up, and writes nothing. For the service it covers every registered source; for a private run, its one.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { lockHolder, runFiles } from "./control.js";
 import { isKeptOpen, needsOf, peekSource, takesOf, workerOf } from "./definitions.js";
@@ -9,6 +9,8 @@ import { fanInFile, impliedFile, jobsIn, readRolledUp, stateFile, tail, taskDir,
 import { waitingIn } from "./intake.js";
 import { layOut } from "./layout.js";
 const LOG_LINES = 40;
+const ENGINE_LOG_LINES = 300;
+const ENGINE_LOG_BYTES = 128 * 1024; // the log only grows, so no more than this of its end is read
 const DONE_SHOWN = 20; // of each source's finished jobs, the newest
 function tasksOf(dir) {
     const out = readRolledUp(dir).map((file) => ({ state: 'done', file }));
@@ -171,7 +173,7 @@ export function readJob(s, offset, name) {
         return {
             ...jobStatus(s, offset, place, name, null),
             error: place === 'error' ? errorText(dir) : null,
-            layout: layout.map(({ key, kind, after, parent, count }) => ({ key, kind, after, parent, count })),
+            layout: layout.map(({ key, kind, after, start, source, parent, count }) => ({ key, kind, after, start, source, parent, count })),
             task_list: tasksOf(dir).map(({ state: st, file }) => {
                 const last = file.history.at(-1);
                 const failed = last && !['done', 'interrupted'].includes(last.outcome);
@@ -180,6 +182,27 @@ export function readJob(s, offset, name) {
         };
     }
     return null;
+}
+// The end of the engine's own log, the oldest line first; [] before its first start. It is about every source it serves.
+export function readLog(run) {
+    let fd;
+    try {
+        fd = openSync(runFiles(run).log, 'r');
+    }
+    catch {
+        return [];
+    }
+    try {
+        const { size } = fstatSync(fd);
+        const from = Math.max(0, size - ENGINE_LOG_BYTES);
+        const bytes = Buffer.alloc(size - from);
+        const text = bytes.toString('utf8', 0, readSync(fd, bytes, 0, bytes.length, from));
+        const lines = text.split(/\r?\n/).slice(from ? 1 : 0, -1); // not a first line cut in two, nor a last one still being written
+        return lines.slice(-ENGINE_LOG_LINES);
+    }
+    finally {
+        closeSync(fd);
+    }
 }
 // Seconds as 45 s, 12 min or 3.5 h.
 const span = (s) => (s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);

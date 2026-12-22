@@ -57,7 +57,7 @@ export type Engines = {
     deadAfterMs: number;
 };
 export type JobDetail = JobStatus & {
-    layout: Pick<Run, 'key' | 'kind' | 'after' | 'parent' | 'count'>[];
+    layout: Pick<Run, 'key' | 'kind' | 'after' | 'start' | 'source' | 'parent' | 'count'>[];
     error: string | null;
     task_list: (TaskFile & {
         state: TaskState;
@@ -92,4 +92,5 @@ export type Definitions = {
 export declare function readDefinitions(s: Source): Definitions;
 export declare function readStatus({ run, steering, totals, presets, deadAfterMs }: Engines, only?: string): Status;
 export declare function readJob(s: Source, offset: number, name: string): JobDetail | null;
+export declare function readLog(run: string): string[];
 export declare function statusText(s: Status): string;

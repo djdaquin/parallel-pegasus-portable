@@ -34,6 +34,8 @@ The package's file headers are the exact formats, and match the version installe
 | `status.d.ts` | The fields of `status --json` |
 | `defaults.json` | A private run's machine |
 
+How to lay out a job's items and choose workers, with examples: [design-a-job](../design-a-job/SKILL.md).
+
 ## 1. Survey, then agree on a plan
 
 List what the source has today: job kinds, task types with their costs and timeouts, long-lived workers, steps run before jobs start, single-writer locks, who reads its queue's state (a site, a status command, a skill), and its queue tests. Map each to the table below, note what has no match, and show the owner the plan before building.
@@ -138,7 +140,8 @@ Move the source's queue tests onto private runs, each on a throwaway copy with s
 
 - Its site and status command take queue facts from `status --source <id> --json` and add their own. They may drop jobs in, retry the source's own jobs and switch the source itself on or off, and nothing else.
 - **Say where the service is:** the installed package has no service of its own, so every service command needs `PARALLEL_PEGASUS_HOME` (or `--home`) set to the owner's Parallel Pegasus checkout. Keep that path in the source's untracked local settings, never in git.
-- Rewrite its docs, `CLAUDE.md` and skills that describe the old queue, including any rule to ignore other queues.
+- Rewrite its docs, `CLAUDE.md` and skills that describe the old queue, including any rule to ignore other queues. Its own job skill keeps what is the source's: its kinds, results and failures.
+- **Add one line to its root `CLAUDE.md`:** `@node_modules/parallel-pegasus/AGENTS.md`, outside backticks. It loads this package's rules for agents into every session and points at these skills, since agents don't find skills in `node_modules` by themselves. Don't copy its rules into the source.
 
 ## 6. Switch over
 

@@ -157,14 +157,15 @@ export class JobRun {
                 if (this.made(run))
                     continue;
                 if (run.kind === 'batch') {
+                    // Its list has started: its fan-out is in the same one.
                     if (this.fanOuts.has(run.source ?? '') && run.after.slice(1).every(done))
                         this.batch(run, by);
                     continue;
                 }
-                if (!run.after.every(done) || (run.source !== null && !done(run.source)))
+                if (!run.start.every(done) || !run.after.every(done) || (run.source !== null && !done(run.source)))
                     continue;
                 if (run.kind === 'task')
-                    this.makeTask(run, run.key, this.entryOf(run), this.depsFrom(by, run.after));
+                    this.makeTask(run, run.key, this.entryOf(run), this.depsFrom(by, run.gets));
                 else if (run.kind === 'runner')
                     this.makeFanOut(run, by, readyLow, readyHigh);
                 else {
@@ -225,7 +226,7 @@ export class JobRun {
     entryOf(run) {
         return run.entry ? { value: this.listOf(run.entry.of)[run.entry.index] ?? null, index: run.entry.index } : null;
     }
-    // What a task gets from the runs it waits for, in order: a task's result; a runner fan-out as one dep, its fan-in
+    // What a task gets from the runs its item names, in order: a task's result; a runner fan-out as one dep, its fan-in
     // copied into the task's folder; a batch's tasks' results; everything in a fan-out or repeat.
     depsFrom(by, keys) {
         return keys.flatMap((key) => {
@@ -286,7 +287,7 @@ export class JobRun {
     }
     // A runner has no work folder to copy a fan-in into, so its deps name the job's own, as absolute paths.
     fanOutDeps(by, run) {
-        return this.depsFrom(by, run.after).map((d) => (d.fan_in ? { ...d, fan_in: fanInFile(this.dir, d.task, 'jsonl') } : d));
+        return this.depsFrom(by, run.gets).map((d) => (d.fan_in ? { ...d, fan_in: fanInFile(this.dir, d.task, 'jsonl') } : d));
     }
     // Makes the batches that have filled: one task per `every` lines of its fan-out's fan-in, in the order they were
     // written. How far it has read is saved after each, so a crash remakes nothing. Once the fan-out is done, the lines
@@ -297,7 +298,7 @@ export class JobRun {
         const every = run.item.every;
         const width = Math.max(3, String(Math.ceil(src.entries.length / every)).length);
         const srcDone = src.done.size >= src.entries.length;
-        const others = this.depsFrom(by, run.after.slice(1));
+        const others = this.depsFrom(by, run.gets.slice(1));
         const make = (lines, offset) => {
             const n = rs.tasks.length;
             const id = `${run.key}.${String(n + 1).padStart(width, '0')}`;

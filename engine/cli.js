@@ -5,7 +5,7 @@
 //   run --source <path> [settings]      serves that one source, and exits when its jobs are done (0), or something keeps
 //                                       them from ever ending (1). Ctrl+C stops it now; unfinished tasks run again next time
 //   stop --source <path>                asks it to finish what runs and exit
-//   status --source <path> [--job <name>] [--json]
+//   status --source <path> [--job <name> | --log] [--json]
 // Settings, over the engine's defaults (settings.ts): --settings <file>, --resource <name>=<amount> (any number of
 // times), --allow <name>, --forbid <name>.
 //
@@ -20,7 +20,8 @@
 //   source <id> on|off                  on also lets a source whose prepare failed try again
 //   retry <id> <job>                    a failed job goes on from where it failed
 //   restart                             once nothing runs
-//   status [--source <id> [--job <name> | --definitions]] [--json]
+//   status [--log | --source <id> [--job <name> | --definitions]] [--json]
+//                                       --log is the end of the engine's log: about every source, so it takes no id
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -31,12 +32,12 @@ import { readJson } from "./files.js";
 import { impliedFile } from "./jobs.js";
 import { checkRequest, homeFiles, readConfig, register, sendRequest, Service, unregister } from "./service.js";
 import { privateSettings } from "./settings.js";
-import { readDefinitions, readJob, readStatus, statusText } from "./status.js";
+import { readDefinitions, readJob, readLog, readStatus, statusText } from "./status.js";
 const USAGE = `usage: parallel-pegasus <command> [--home <path>]
   serve | restart | on | off | preset <name> | limit <resource> <amount> | allow <allowance> on|off
   register <path> [--offset <n>] | unregister <id> | source <id> on|off | retry <id> <job>
-  status [--source <id> [--job <name> | --definitions]] [--json]
-a private run: run | stop | status --source <path> [--settings <file>] [--resource <name>=<amount>]… [--allow <name>]… [--forbid <name>]… [--job <name>] [--json]`;
+  status [--log | --source <id> [--job <name> | --definitions]] [--json]
+a private run: run | stop | status --source <path> [--settings <file>] [--resource <name>=<amount>]… [--allow <name>]… [--forbid <name>]… [--job <name> | --log] [--json]`;
 const list = { type: 'string', multiple: true, default: [] };
 class Usage extends Error {
 }
@@ -45,7 +46,7 @@ function parse() {
     try {
         return parseArgs({
             allowPositionals: true,
-            options: { source: { type: 'string' }, settings: { type: 'string' }, resource: list, allow: list, forbid: list, job: { type: 'string' }, json: { type: 'boolean', default: false }, definitions: { type: 'boolean', default: false }, home: { type: 'string' }, offset: { type: 'string' } },
+            options: { source: { type: 'string' }, settings: { type: 'string' }, resource: list, allow: list, forbid: list, job: { type: 'string' }, json: { type: 'boolean', default: false }, definitions: { type: 'boolean', default: false }, log: { type: 'boolean', default: false }, home: { type: 'string' }, offset: { type: 'string' } },
         });
     }
     catch (e) {
@@ -73,6 +74,11 @@ function serve(o) {
     return engine.done;
 }
 function status(e, only) {
+    if (v.log) {
+        const lines = readLog(e.run);
+        console.log(v.json ? JSON.stringify(lines, null, 2) : lines.join('\n'));
+        return 0;
+    }
     if (v.job) {
         const ref = e.steering.sources.find((s) => s.id === only);
         const source = ref && peekSource(ref.path);
@@ -170,12 +176,14 @@ async function main() {
         return privateRun(v.source);
     }
     if (cmd === 'status') {
-        if (args.length || ((v.job || v.definitions) && !v.source))
+        if (args.length || ((v.job || v.definitions) && (!v.source || v.log)))
             throw new Usage();
         // A source by its registered id is the service's; anything else is a path.
         const hasService = existsSync(homeFiles(home).shared);
         if (v.source && !(hasService && Object.hasOwn(readConfig(home).sources, v.source)))
             return privateRun(v.source);
+        if (v.log && v.source)
+            throw new Usage();
         const service = new Service(home);
         return status({ run: service.run, steering: service.steering(), totals: service.settings.resources, presets: service.presets(), deadAfterMs: service.settings.scheduler.engine_dead_after_ms }, v.source);
     }

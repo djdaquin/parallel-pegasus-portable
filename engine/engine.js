@@ -769,7 +769,7 @@ export class Engine {
         if (Object.keys(state.runs).length)
             return true; // resumed part way: where it goes on is only known once it runs
         const items = { pre: j.items.pre ?? [], parts: j.items.parts ?? {}, post: j.items.post ?? [] };
-        const first = layOut(items, j.parts ?? [], () => undefined, (t) => isKeptOpen(s, j.task_types[t])).filter((r) => r.kind === 'task' && !r.after.length);
+        const first = layOut(items, j.parts ?? [], () => undefined, (t) => isKeptOpen(s, j.task_types[t])).filter((r) => r.kind === 'task' && !r.start.length && !r.after.length);
         return !first.length || first.some((r) => !lacks(this.amounts(s, takesOf(s, j.task_types[r.item.type]))).length);
     }
     // Starts one task on a free worker: its try's folder with the task file, then the message.

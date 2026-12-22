@@ -1,6 +1,6 @@
 {
   "name": "parallel-pegasus",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "One queue for the whole PC: repos register as sources, Parallel Pegasus shares the machine's resources between them.",
   "type": "module",
   "engines": {

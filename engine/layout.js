@@ -11,11 +11,14 @@
 //               its pipeline that many times, in order, the count read once that task is done. Inside it, prev.<id>
 //               names the round before's item (in the first round, the item `first` names), and after it,
 //               <repeat>.last.<id> names its last round's item (with no rounds, what `first` names).
-// `after` names items in the same list or a list around it. Left out, an item waits for the one before it; the first
-// part item for the last pre item; the first post item for every part's last item (or the last pre item); the first
-// item of a fan-out entry for what the fan-out waits for (so it gets their results); the first item of a repeat's
-// round for the round before (round 1: what the repeat waits for). A part item named from post means that item in
-// every part. Waiting for a fan-out or repeat means waiting for every task it made.
+// `after` names items before it in the same list or a list around it: the item waits for them, and its tasks get their
+// results. Left out or empty, it waits for nothing in its list and gets no results. Without being named, a fan-out or
+// repeat also waits for the task it reads from. A part item named from post means that item in every part. Waiting for
+// a fan-out or repeat means waiting for every task it made. A runner fan-out waits for its task item's `after` too,
+// and its tasks get the results of that one only, as in any fan-out.
+// A list starts, whatever its items name: a part's once all of pre is done; post once all of pre and every part is; a
+// fan-out's or repeat's pipeline once the fan-out or repeat may start; a repeat's next round once all of the round
+// before is done. That start hands no results on.
 //
 // Keys (and task ids): a job item's is its id, a part item's <part>.<id>; inside a fan-out entry
 // <fan-out key>.<entry, from 001>.<id>; inside a repeat round <repeat key>.<round, from 01>.<id>. A runner fan-out's
@@ -71,16 +74,22 @@ export function layOut(items, parts, count, keptOpen) {
             throw new Error(`${where}: '${name}' names no item before it`);
         return k;
     };
-    // Lays out one list. `start` is what its first item waits for when it names nothing.
+    // Lays out one list, which starts once `start` is done. Returns the keys of its own runs, not those inside them.
     const list = (its, f, scope, prefix, depth, parent, entry, start) => {
-        let before = start;
+        const keys = [];
         for (const it of its) {
             const key = `${prefix}${it.id}`;
             const where = `item ${key}`;
-            const after = it.after ? it.after.flatMap((a) => resolve(a, f, where)) : before;
+            const named = (x) => (x.after ?? []).flatMap((a) => resolve(a, f, where));
+            let after = named(it);
+            let gets = after;
             const inner = it.pipeline ?? [];
             const runnerFanOut = it.for_each !== undefined && inner.length === 1 && !inner[0].pipeline && keptOpen(inner[0].type ?? '');
             const kind = it.times !== undefined ? 'repeat' : it.for_each !== undefined ? (runnerFanOut ? 'runner' : 'fanout') : it.every !== undefined ? 'batch' : 'task';
+            if (kind === 'runner') {
+                gets = named(inner[0]);
+                after = [...new Set([...after, ...gets])];
+            }
             let source = null;
             if (kind === 'fanout' || kind === 'runner') {
                 const s = resolve(it.for_each, f, where);
@@ -101,42 +110,40 @@ export function layOut(items, parts, count, keptOpen) {
                 source = after[0] ?? null;
             }
             const n = kind === 'task' || kind === 'batch' ? null : count(key) ?? null;
-            const run = { key, id: it.id, kind, item: it, scope, depth, after, source, parent, entry, count: n };
+            const run = { key, id: it.id, kind, item: it, scope, depth, after, gets, start, source, parent, entry, count: n };
             runs.push(run);
             f.names.set(it.id, [key]);
             if (kind === 'fanout' && n !== null) {
                 for (let i = 0; i < n; i++)
-                    list(inner, { names: new Map(), prev: null, parent: f }, scope, `${key}.${pad(i + 1, n, 3)}.`, depth + 1, key, { of: source, index: i }, after);
+                    list(inner, { names: new Map(), prev: null, parent: f }, scope, `${key}.${pad(i + 1, n, 3)}.`, depth + 1, key, { of: source, index: i }, []);
             }
             else if (kind === 'repeat') {
                 repeats.set(key, { frame: f, item: it });
                 if (n !== null) {
                     let prev = new Map(Object.entries(it.first ?? {}).map(([id, to]) => [id, resolve(to, f, `${where} first.${id}`)]));
-                    let end = after;
+                    let before = [];
                     for (let r = 1; r <= n; r++) {
                         const roundFrame = { names: new Map(), prev, parent: f };
-                        end = list(inner, roundFrame, scope, `${key}.${pad(r, n, 2)}.`, depth + 1, key, entry, end);
+                        before = list(inner, roundFrame, scope, `${key}.${pad(r, n, 2)}.`, depth + 1, key, entry, before);
                         prev = roundFrame.names;
                     }
                 }
             }
-            before = [key];
+            keys.push(key);
         }
-        return before;
+        return keys;
     };
     const pre = { names: new Map(), prev: null, parent: null };
-    const lastPre = list(items.pre, pre, 'job', '', 0, null, null, []);
-    const partEnds = [];
+    const preKeys = list(items.pre, pre, 'job', '', 0, null, null, []);
+    const partKeys = [];
     const partNames = new Map(); // a part item named from post: that item in every part
     for (const p of parts) {
         const f = { names: new Map(), prev: null, parent: pre };
-        const end = list(items.parts[p.type] ?? [], f, p.name, `${p.name}.`, 0, null, null, lastPre);
-        if ((items.parts[p.type] ?? []).length)
-            partEnds.push(...end);
+        partKeys.push(...list(items.parts[p.type] ?? [], f, p.name, `${p.name}.`, 0, null, null, preKeys));
         for (const [id, keys] of f.names)
             partNames.set(id, [...(partNames.get(id) ?? []), ...keys]);
     }
     const post = { names: new Map(), prev: null, parent: { names: partNames, prev: null, parent: pre } };
-    list(items.post, post, 'job', '', 0, null, null, parts.length && partEnds.length ? partEnds : lastPre);
+    list(items.post, post, 'job', '', 0, null, null, [...preKeys, ...partKeys]);
     return runs;
 }

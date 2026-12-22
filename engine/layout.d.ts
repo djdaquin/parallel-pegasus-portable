@@ -23,6 +23,8 @@ export type Run = {
     scope: string;
     depth: number;
     after: string[];
+    gets: string[];
+    start: string[];
     source: string | null;
     parent: string | null;
     entry: {

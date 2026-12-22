@@ -223,6 +223,8 @@ function checkItems(where, items, parts, typeOf, s, problems) {
                     problems.push(`${w}: first is for a repeat`);
                 const only = it.pipeline.length === 1 ? it.pipeline[0] : undefined;
                 if (only?.type && kept(only.type)) {
+                    if (only.after !== undefined && !isStrings(only.after))
+                        problems.push(`${w}.${only.id}: after must be a list of item names`);
                     if (!NAME_RE.test(only.id ?? ''))
                         problems.push(`${w}[0]: each item needs an id of letters, digits, - and _`);
                     if (only.every !== undefined)
