@@ -1,0 +1,18 @@
+{
+  "name": "parallel-pegasus",
+  "version": "0.1.0",
+  "description": "One queue for the whole PC: repos register as sources, Parallel Pegasus shares the machine's resources between them.",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12"
+  },
+  "bin": {
+    "parallel-pegasus": "engine/cli.js"
+  },
+  "exports": {
+    "./task": {
+      "types": "./engine/task.d.ts",
+      "default": "./engine/task.js"
+    }
+  }
+}

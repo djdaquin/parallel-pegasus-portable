@@ -1,0 +1,19 @@
+{
+  "scheduler": {
+    "tick_ms": 250,
+    "heartbeat_ms": 2000,
+    "worker_dead_after_ms": 20000,
+    "engine_dead_after_ms": 30000,
+    "worker_idle_ms": 30000,
+    "intake_settle_ms": 1000,
+    "timeout_grace_ms": 10000,
+    "flush_ms": 250,
+    "ready_low": 100,
+    "ready_high": 300,
+    "keep_awake": true
+  },
+  "private_run": {
+    "resources": { "threads": 2, "memory_gb": 4, "gpu": 100, "gpu_memory_gb": 2, "nvenc": 1, "light": 2 },
+    "allowances": { "can_appear_on_desktop": true, "can_take_focus": true, "takes_in_new_jobs": true }
+  }
+}

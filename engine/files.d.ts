@@ -1,0 +1,12 @@
+export declare function ensureDir(dir: string): void;
+export declare function writeText(file: string, text: string): void;
+export declare function writeJson(file: string, value: unknown): void;
+export declare function readJson<T = unknown>(file: string): T;
+export declare function tryReadJson<T>(file: string, fallback: T): T;
+export declare function appendLine(file: string, line: string): void;
+export declare function readJsonLines<T>(file: string): T[];
+export declare function move(from: string, to: string): void;
+export declare function listDir(dir: string): string[];
+export declare function isDir(p: string): boolean;
+export declare function removeTree(p: string): void;
+export declare function stamp(d?: Date): string;

@@ -1,0 +1,76 @@
+import { type ImpliedJob, type Source, type TaskType } from './definitions.ts';
+import { type JobState, type Outcome, type TaskFile, type TaskState } from './jobs.ts';
+import type { FanInLine, TaskInput } from './task.ts';
+export type TaskEntry = {
+    state: TaskState;
+    file: TaskFile;
+};
+export type RunnerFanOut = {
+    key: string;
+    item: string;
+    type: string;
+    entries: unknown[];
+    input: TaskInput;
+    width: number;
+    next: number;
+    done: Set<number>;
+    open: Set<number>;
+    ready: string;
+};
+export declare class JobRun {
+    source: Source;
+    name: string;
+    dir: string;
+    implied: ImpliedJob;
+    offset: number;
+    state: JobState;
+    tasks: Map<string, TaskEntry>;
+    pending: Set<string>;
+    fanOuts: Map<string, RunnerFanOut>;
+    failed: boolean;
+    problem: string | null;
+    private unrolled;
+    private complete;
+    private changed;
+    private log;
+    constructor(source: Source, name: string, dir: string, offset: number, log: (line: string) => void);
+    get priority(): number;
+    get key(): string;
+    typeOf(id: string): TaskType;
+    private loadFanOut;
+    fanOutTask(fo: RunnerFanOut, i: number): string;
+    private saveState;
+    private setTask;
+    private newTask;
+    private result;
+    private layout;
+    advance(readyLow: number, readyHigh: number): boolean;
+    private listOf;
+    private rounds;
+    private made;
+    private isDone;
+    private runDone;
+    private entryOf;
+    private depsFrom;
+    private inputFor;
+    private makeTask;
+    private makeFanOut;
+    private fanOutDeps;
+    private batch;
+    private writeMore;
+    startTry(id: string, worker: string): number;
+    input(id: string): TaskInput;
+    isRunning(id: string, n: number): boolean;
+    fanIn(fo: RunnerFanOut, id: string, line: FanInLine): void;
+    endTry(id: string, n: number, end: {
+        outcome: Outcome;
+        error?: string | null;
+        fix?: string | null;
+        log?: string;
+    }): void;
+    rollUp(): void;
+    whatFailed(): {
+        what: string[];
+        fix: string[];
+    };
+}
