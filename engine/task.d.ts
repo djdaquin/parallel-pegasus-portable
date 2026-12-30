@@ -8,6 +8,7 @@ export type Dep = {
 export type TaskInput = {
     source: string;
     job: string;
+    job_dir: string;
     kind: string;
     task: string;
     scope: string;
@@ -19,8 +20,10 @@ export type TaskInput = {
     params: Record<string, unknown>;
     settings: Record<string, unknown>;
     carried: Record<string, unknown>;
+    cancelled_parts: string[];
     deps: Dep[];
 };
+export type StoredInput = Omit<TaskInput, 'job_dir'>;
 export type Task = TaskInput & {
     try: number;
     folders: {

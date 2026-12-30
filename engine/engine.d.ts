@@ -1,4 +1,7 @@
-import { type Answer, type Steering, type Submission } from './control.ts';
+import { type ChildProcess } from 'node:child_process';
+import { runCommand } from './commands.ts';
+import { type Answer, type SourceRef, type Steering, type Submission } from './control.ts';
+import { killTree, readDisk } from './platform.ts';
 import { type Settings } from './settings.ts';
 export type EngineOptions = {
     run: string;
@@ -7,6 +10,14 @@ export type EngineOptions = {
     answer?: (submission: Submission, answer: Answer) => void;
     untilDone?: boolean;
     log?: (line: string) => void;
+    processes?: Partial<Processes>;
+};
+export type WorkerProcess = Pick<ChildProcess, 'pid' | 'exitCode' | 'signalCode' | 'once'>;
+export type Processes = {
+    worker: (dir: string) => WorkerProcess;
+    command: typeof runCommand;
+    kill: typeof killTree;
+    disk: typeof readDisk;
 };
 export declare class Engine {
     private o;
@@ -48,19 +59,28 @@ export declare class Engine {
     private abandon;
     private closeIfLeft;
     private uses;
+    private hasWork;
     private refresh;
     private open;
     release(id: string): void;
     retry(id: string, name: string): void;
+    private unfinished;
+    setPriority(ref: SourceRef, name: string, priority: number): void;
+    setStopped(ref: SourceRef, name: string, stopped: boolean): void;
+    cancel(ref: SourceRef, name: string): void;
     dismiss(id: string, name: string): void;
     private takeIn;
     private placeOf;
     private jobsOf;
     private prepare;
     private load;
+    private closeCancelled;
+    private endTasks;
     private toError;
     private advance;
+    private cancelParts;
     private spawnWorker;
+    private workerProcess;
     private freeWorker;
     private send;
     private stopWorker;
@@ -74,11 +94,11 @@ export declare class Engine {
     private limits;
     private line;
     private drainOver;
+    private diskCheck;
     private schedule;
+    private idleToEnd;
     private begin;
-    private drain;
-    private startJob;
-    private hasRoomForFirst;
+    private startJobs;
     private assign;
     private startRunner;
     private canRun;

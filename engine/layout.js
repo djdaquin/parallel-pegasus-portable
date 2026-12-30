@@ -12,7 +12,8 @@
 //               names the round before's item (in the first round, the item `first` names), and after it,
 //               <repeat>.last.<id> names its last round's item (with no rounds, what `first` names).
 // `after` names items before it in the same list or a list around it: the item waits for them, and its tasks get their
-// results. Left out or empty, it waits for nothing in its list and gets no results. Without being named, a fan-out or
+// results. A part that was cancelled lays out nothing: a name for its items then stands for the other parts' alone, or
+// for nothing. Left out or empty, it waits for nothing in its list and gets no results. Without being named, a fan-out or
 // repeat also waits for the task it reads from. A part item named from post means that item in every part. Waiting for
 // a fan-out or repeat means waiting for every task it made. A runner fan-out waits for its task item's `after` too,
 // and its tasks get the results of that one only, as in any fan-out.
@@ -52,7 +53,7 @@ export function layOut(items, parts, count, keptOpen) {
         const m = /^([^.]+)\.last\.([^.]+)$/.exec(name);
         if (m) {
             const keys = lookup(m[1], f);
-            if (!keys?.length)
+            if (!keys)
                 throw new Error(`${where}: '${m[1]}' names no item before it`);
             return keys.flatMap((key) => {
                 const rep = repeats.get(key);
@@ -138,6 +139,12 @@ export function layOut(items, parts, count, keptOpen) {
     const partKeys = [];
     const partNames = new Map(); // a part item named from post: that item in every part
     for (const p of parts) {
+        if (p.cancelled) {
+            for (const { id } of items.parts[p.type] ?? [])
+                if (!partNames.has(id))
+                    partNames.set(id, []);
+            continue;
+        }
         const f = { names: new Map(), prev: null, parent: pre };
         partKeys.push(...list(items.parts[p.type] ?? [], f, p.name, `${p.name}.`, 0, null, null, preKeys));
         for (const [id, keys] of f.names)

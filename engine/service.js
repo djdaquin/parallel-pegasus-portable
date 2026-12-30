@@ -123,13 +123,13 @@ function writeSources(home, change) {
     change(sources);
     writeJson(local, { ...c, sources });
 }
-// Adds a source once everything it defines passes against the machine; one already there gets the new offset. Throws
-// with every problem.
+// Adds a source once everything it defines passes against the machine; one already there gets the new offset and keeps
+// its path as first spelled, so the engine goes on serving it. Throws with every problem.
 export function register(home, path, offset) {
     const { settings, sources } = readConfig(home);
     const source = loadSource(path, settings);
     for (const [id, s] of Object.entries(sources)) {
-        const same = resolve(s.path) === source.root;
+        const same = samePath(s.path, source.root);
         if (id === source.id && !same)
             throw new Error(`the id '${id}' is taken, by ${s.path}`);
         if (id !== source.id && same)
@@ -137,7 +137,7 @@ export function register(home, path, offset) {
     }
     if (Object.keys(readControls(home).submitted).some((p) => samePath(p, source.root)))
         throw new Error(`${source.root} has a submitted job that isn't over: wait for it to finish, or retry or dismiss it, then register`);
-    writeSources(home, (all) => { all[source.id] = { path: source.root, priority_offset: offset ?? all[source.id]?.priority_offset ?? 0 }; });
+    writeSources(home, (all) => { all[source.id] = { path: all[source.id]?.path ?? source.root, priority_offset: offset ?? all[source.id]?.priority_offset ?? 0 }; });
     return source;
 }
 // Removes a source that has no job pending or running. One that isn't there any more has none.
@@ -172,8 +172,16 @@ export function checkRequest(r, c, sources) {
         case 'source': return source(r.id);
         case 'project': return oneOf('project', r.id, [...new Set(sources.map((s) => s.project))]);
         case 'retry':
-        case 'dismiss': return source(r.id) ?? (NAME_RE.test(r.job) ? null : `'${r.job}' can't be a job's name`);
-        case 'submit': return /^[\w-]+$/.test(r.id) && NAME_RE.test(r.job) ? null : `'${r.job}' can't be a job's name: use letters, digits, - and _, at most 64`;
+        case 'dismiss':
+        case 'stop-job':
+        case 'resume':
+        case 'cancel':
+        case 'priority':
+            return source(r.id) ?? (!NAME_RE.test(r.job) ? `'${r.job}' can't be a job's name` : r.do === 'priority' && !Number.isFinite(r.priority) ? 'a priority must be a number' : null);
+        case 'submit':
+            if (r.place !== undefined && !Number.isFinite(r.place))
+                return 'a priority must be a number';
+            return /^[\w-]+$/.test(r.id) && NAME_RE.test(r.job) ? null : `'${r.job}' can't be a job's name: use letters, digits, - and _, at most 64`;
         case 'queue': return null;
         default: return `it can't do '${String(r.do)}'`;
     }
@@ -184,10 +192,10 @@ export function sendRequest(home, r) {
 }
 const answerFile = (home, id) => join(homeFiles(home).submits, `${id}.json`);
 // Hands the service a job file's text, as a job of a folder. Returns the submission's id.
-export function submit(home, path, project, job, text) {
-    const id = `${stamp()}-${process.pid}`;
+export function submit(home, path, project, job, text, place) {
+    const id = `${stamp()}-${process.pid}-${asked}`;
     writeText(join(homeFiles(home).submits, id, `${job}.json`), text);
-    sendRequest(home, { do: 'submit', id, path, project, job });
+    sendRequest(home, { do: 'submit', id, path, project, job, ...(place === undefined ? {} : { place }) });
     return id;
 }
 // What came of a submission, null while it waits. Once read it is gone.
@@ -384,12 +392,23 @@ export class Service {
             const source = ref?.id ?? r.path;
             if (c.submissions.some((x) => x.id === r.id))
                 return; // done before a crash kept the request from going
-            this.controls = { ...c, submissions: [...c.submissions, { id: r.id, source, name: r.job }], submitted: ref?.registered ? c.submitted : { ...c.submitted, [source]: r.project } };
+            const offset = ref?.priority_offset ?? this.config.sources[r.project]?.priority_offset ?? 0;
+            const own = r.place === undefined ? {} : { priority: r.place - offset };
+            this.controls = { ...c, submissions: [...c.submissions, { id: r.id, source, name: r.job, ...own }], submitted: ref?.registered ? c.submitted : { ...c.submitted, [source]: r.project } };
         }
         else if (r.do === 'retry')
             engine.retry(r.id, r.job);
-        else
+        else if (r.do === 'dismiss')
             engine.dismiss(r.id, r.job);
+        else {
+            const ref = this.steering().sources.find((s) => s.id === r.id);
+            if (r.do === 'priority')
+                engine.setPriority(ref, r.job, r.priority);
+            else if (r.do === 'cancel')
+                engine.cancel(ref, r.job);
+            else
+                engine.setStopped(ref, r.job, r.do === 'stop-job');
+        }
     }
     get run() { return homeFiles(this.home).run; }
 }

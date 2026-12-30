@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { lockHolder, runFiles } from "./control.js";
 import { isKeptOpen, needsOf, peekSource, takesOf, workerOf } from "./definitions.js";
 import { listDir, readJson, tryReadJson } from "./files.js";
-import { fanInFile, impliedFile, jobsIn, readRolledUp, stateFile, tail, taskDir, TASK_STATES, tryDir } from "./jobs.js";
+import { cameWith, checksIn, fanInFile, impliedFile, isCancelled, isStopped, jobPriority, jobsIn, ownPriority, readRolledUp, stateFile, tail, taskDir, TASK_STATES, tryDir } from "./jobs.js";
 import { waitingIn } from "./intake.js";
 import { layOut } from "./layout.js";
 import { openEnded } from "./settings.js";
@@ -13,6 +13,7 @@ const LOG_LINES = 40;
 const ENGINE_LOG_LINES = 300;
 const ENGINE_LOG_BYTES = 128 * 1024; // the log only grows, so no more than this of its end is read
 const DONE_SHOWN = 20; // of each source's finished jobs, the newest
+const SHOWN = ['running', 'stopping', 'cancelling', 'pending', 'stopped', 'error', 'cancelled', 'done']; // in the order they are listed
 function tasksOf(dir) {
     const out = readRolledUp(dir).map((file) => ({ state: 'done', file }));
     const seen = new Set(out.map((t) => t.file.id));
@@ -41,6 +42,8 @@ function timeLeft(dir, state, tasks) {
                 t.done.push({ start: Date.parse(last.started), end: Date.parse(last.ended) });
             continue;
         }
+        if (st === 'failed')
+            continue;
         t.left++;
         if (st === 'running')
             t.running++;
@@ -75,12 +78,17 @@ function jobStatus(s, offset, place, name, beat) {
     for (const [key, rs] of Object.entries(state.runs))
         if (rs.kind === 'runner')
             tasks.to_come += entriesOf(dir, key) - (byFanOut.get(key) ?? 0);
+    const unfinished = place === 'pending' || place === 'running';
+    const shown = place !== 'done' && isCancelled(dir) ? (unfinished ? 'cancelling' : 'cancelled') : unfinished && isStopped(dir) ? (tasks.running ? 'stopping' : 'stopped') : place;
+    const own = ownPriority(s, j, state);
     const mine = beat?.sources.find((x) => x.id === s.key);
     const waits = mine?.held ?? (beat && !beat.on ? 'the queue to be on' : mine && !mine.on ? 'its source to be on' : null) ?? (mine?.preparing ? `${mine.preparing} to finish` : beat?.waiting.find((w) => w.source === s.key && w.job === name)?.for);
     return {
-        source: s.key, name, kind: j.kind, memo: j.memo ?? null, state: place, taken_in: state.taken_in, priority: (j.priority ?? s.manifest.default_priority) + offset, tasks,
-        time_left_s: place === 'running' ? timeLeft(dir, state, all) : null,
-        waits_for: ['pending', 'running'].includes(place) && !tasks.running ? waits ?? null : null,
+        source: s.key, name, kind: j.kind, memo: j.memo ?? null, state: shown, taken_in: state.taken_in,
+        priority: jobPriority(s, offset, j, state), own_priority: own, came_with: own === cameWith(s, j) ? null : cameWith(s, j), tasks,
+        time_left_s: shown === 'running' ? timeLeft(dir, state, all) : null,
+        waits_for: ['pending', 'running'].includes(shown) && !tasks.running ? waits ?? null : null,
+        cancelled_parts: state.cancelled_parts ?? [],
     };
 }
 const changedAt = (path) => statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
@@ -112,7 +120,7 @@ export function readDefinitions(s) {
         worker_types: Object.entries(s.workerTypes).map(([name, w]) => ({ name, takes: w.takes, needs: w.needs ?? [], kept_open: !!w.command })),
         task_types: names(s.manifest.task_types).flatMap((name) => {
             const t = tryReadJson(join(s.root, s.manifest.task_types, `${name}.json`), null);
-            return t ? [{ name, doc: t.doc ?? null, worker: workerOf(t), takes: takesOf(s, t), needs: needsOf(s, t), share: t.share ?? null, timeout_s: t.timeout_s, retries: t.retries, exclusive: !!t.exclusive }] : [];
+            return t ? [{ name, doc: t.doc ?? null, worker: workerOf(t), takes: takesOf(s, t), needs: needsOf(s, t), share: t.share ?? null, timeout_s: t.timeout_s, retries: t.retries, exclusive: !!t.exclusive, priority_adjust: t.priority_adjust ?? 0, disk_gb: t.disk_gb ?? null }] : [];
         }),
     };
 }
@@ -142,11 +150,14 @@ export function readStatus({ run, steering, totals, presets, deadAfterMs }, only
     const places = ['running', 'pending', 'error', 'done'];
     const counts = new Map();
     for (const { ref, source: s } of opened) {
-        const count = { pending: 0, running: 0, error: 0, done: 0 };
+        const count = { pending: 0, running: 0, stopping: 0, stopped: 0, cancelling: 0, cancelled: 0, error: 0, done: 0 };
         counts.set(ref.id, count);
         for (const p of places) {
             let names = s ? jobsIn(s, p) : [];
-            count[p] = names.length;
+            if (p === 'error' || p === 'done')
+                count[p] = names.length;
+            if (p === 'error')
+                count.error -= count.cancelled = names.filter((n) => isCancelled(join(s.folders.error, n))).length;
             if (p === 'done')
                 names = names.map((n) => ({ n, at: changedAt(join(s.folders.done, n)) })).sort((a, b) => b.at - a.at).slice(0, DONE_SHOWN).map((x) => x.n);
             for (const n of names)
@@ -156,8 +167,11 @@ export function readStatus({ run, steering, totals, presets, deadAfterMs }, only
                 catch { /* it moved on while we read it */ }
         }
     }
-    const over = (j) => j.state === 'error' || j.state === 'done';
-    jobs.sort((a, b) => places.indexOf(a.state) - places.indexOf(b.state) || (over(a) ? b.taken_in.localeCompare(a.taken_in) : 0) || b.priority - a.priority || a.taken_in.localeCompare(b.taken_in));
+    const over = (j) => j.state === 'error' || j.state === 'cancelled' || j.state === 'done';
+    for (const j of jobs)
+        if (!over(j))
+            counts.get(j.source)[j.state]++;
+    jobs.sort((a, b) => SHOWN.indexOf(a.state) - SHOWN.indexOf(b.state) || (over(a) ? b.taken_in.localeCompare(a.taken_in) : 0) || b.priority - a.priority || a.taken_in.localeCompare(b.taken_in));
     const state = !beat ? 'down' : beat.restarting ? 'restarting' : beat.stopping ? 'stopping' : beat.on ? 'running' : 'off';
     const busy = (beat?.workers ?? []).filter((w) => w.task || w.runner?.holding);
     return {
@@ -168,7 +182,7 @@ export function readStatus({ run, steering, totals, presets, deadAfterMs }, only
         allowances: now.allowances,
         sources: opened.map(({ ref, source: s }) => ({
             preparing: null, held: s ? null : `it has no manifest that can be read (${ref.path})`, name: s?.manifest.name ?? ref.project, label: labels.get(ref.id),
-            counters: Object.fromEntries(Object.entries(s?.counters ?? {}).map(([k, size]) => [k, { size, used: 0 }])), ...ref, in: (s ? waitingIn(s).length : 0) + steering.submissions.filter((x) => x.source === ref.id).length, jobs: counts.get(ref.id),
+            counters: Object.fromEntries(Object.entries(s?.counters ?? {}).map(([k, size]) => [k, { size, used: 0 }])), ...ref, in: (s ? waitingIn(s).length : 0) + steering.submissions.filter((x) => x.source === ref.id).length, jobs: counts.get(ref.id), checks: s ? checksIn(s).length : 0,
         })),
         jobs,
         refused: opened.flatMap(({ source: s }) => (s ? refusedOf(s) : [])).sort((a, b) => b.at.localeCompare(a.at)),
@@ -185,7 +199,7 @@ export function readJob(s, offset, name) {
         const j = readJson(impliedFile(dir));
         const state = readJson(stateFile(dir));
         const items = { pre: j.items.pre ?? [], parts: j.items.parts ?? {}, post: j.items.post ?? [] };
-        const layout = layOut(items, j.parts ?? [], (k) => state.runs[k]?.count, (t) => isKeptOpen(s, j.task_types[t]));
+        const layout = layOut(items, (j.parts ?? []).map((p) => ({ ...p, cancelled: state.cancelled_parts?.includes(p.name) })), (k) => state.runs[k]?.count, (t) => isKeptOpen(s, j.task_types[t]));
         return {
             ...jobStatus(s, offset, place, name, null),
             error: place === 'error' ? errorText(dir) : null,
@@ -222,6 +236,8 @@ export function readLog(run) {
 }
 // Seconds as 45 s, 12 min or 3.5 h.
 const span = (s) => (s < 90 ? `${s} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`);
+// The priority a job came with, in the one order as its present one is.
+const came = (j) => j.priority - j.own_priority + j.came_with;
 export function statusText(s) {
     const { queue: q } = s;
     const called = (id) => { const x = s.sources.find((y) => y.id === id); return x && !x.registered ? x.label : id; };
@@ -245,7 +261,7 @@ export function statusText(s) {
                 lines.push(`  ${w.id}: ${doing(w, called)}`);
     for (const j of s.jobs) {
         const t = j.tasks;
-        lines.push(`${j.state.padEnd(8)} ${called(j.source)}/${j.name} (${j.kind}, priority ${j.priority}): ${t.done} done, ${t.running} running, ${t.pending + t.to_come} ready${t.failed ? `, ${t.failed} failed` : ''}${j.time_left_s === null ? '' : `, about ${span(j.time_left_s)} left`}${j.waits_for ? `; waits for ${j.waits_for}` : ''}`);
+        lines.push(`${j.state.padEnd(8)} ${called(j.source)}/${j.name} (${j.kind}, priority ${j.priority}${j.came_with === null ? '' : `, ${came(j)} when it came`}): ${t.done} done, ${t.running} running, ${t.pending + t.to_come} ready${t.failed ? `, ${t.failed} failed` : ''}${j.time_left_s === null ? '' : `, about ${span(j.time_left_s)} left`}${j.waits_for ? `; waits for ${j.waits_for}` : ''}`);
     }
     for (const r of s.refused)
         lines.push(`refused  ${called(r.source)}/${r.name}: ${r.error.split('\n')[1]?.trim() ?? ''}`);

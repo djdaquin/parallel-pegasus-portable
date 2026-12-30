@@ -48,11 +48,29 @@ export type Request = {
     id: string;
     job: string;
 } | {
+    do: 'stop-job';
+    id: string;
+    job: string;
+} | {
+    do: 'resume';
+    id: string;
+    job: string;
+} | {
+    do: 'cancel';
+    id: string;
+    job: string;
+} | {
+    do: 'priority';
+    id: string;
+    job: string;
+    priority: number;
+} | {
     do: 'submit';
     id: string;
     path: string;
     project: string;
     job: string;
+    place?: number;
 };
 export declare const homeFiles: (home: string) => {
     shared: string;
@@ -67,7 +85,7 @@ export declare function register(home: string, path: string, offset: number | un
 export declare function unregister(home: string, id: string): void;
 export declare function checkRequest(r: Request, c: Config, sources: SourceRef[]): string | null;
 export declare function sendRequest(home: string, r: Request): void;
-export declare function submit(home: string, path: string, project: string, job: string, text: string): string;
+export declare function submit(home: string, path: string, project: string, job: string, text: string, place?: number): string;
 export declare function takeAnswer(home: string, id: string): Answer | null;
 export declare class Service {
     readonly home: string;

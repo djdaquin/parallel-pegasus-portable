@@ -26,10 +26,11 @@ New to it: read `jobs.md`, then `operators.md`, before writing or explaining a k
 
 ## To design a kind
 
-1. **List the steps,** what each reads and what it leaves.
+1. **List the steps,** what each reads and what it leaves. Files they share go in [the job's folder](jobs.md#the-jobs-folder), written under a temporary name and then renamed.
 2. **Place them:** once before everything (`pre`), once per part (`parts`), once at the end (`post`).
 3. **Split where it helps.** A task is what is retried, timed out and scheduled as one. Split work that can run side by side, or that would be costly to lose. Don't split work shorter than starting its process, unless a kept-open worker runs it.
 4. **Pick the operator** for each split ([which one](operators.md#which-one)) and the worker for each task type ([which one](workers.md#which-one)).
 5. **Check it:** loading the source checks every kind and reports every mistake at once. Then run a small job in a private run, and compare its task ids with the ones you expected.
+6. **Does it need a check job?** Usually not. Propose one only if the kind uses the engine in a way no check goes through, such as the project's first kept-open worker, and keep it tiny ([how](../become-a-source/SKILL.md#keep-check-jobs)).
 
 If a design needs something no operator does, say so and stop. Don't write a task that starts other tasks, waits for them, or drops job files to get round it: the queue can't see that work.

@@ -11,7 +11,7 @@ A task type says which **worker** runs it. The engine starts workers as they are
 | **One-task worker type** | A new process per task, with the cost written once for several task types | Several task types that run the same heavy program |
 | **Kept-open worker type** | One process that stays open and runs task after task | Many short tasks that share a slow start: a program, a model or a large file to load |
 
-Keep a worker open only when starting costs about as much as the work, and there are many tasks. It is more code, its tasks have no folders of their own, and it holds what it takes for as long as it lives, also while it waits.
+Keep a worker open only when starting costs about as much as the work, and there are many tasks. It is more code, its tasks have no folders of their own, only [the job's](jobs.md#the-jobs-folder), and it holds what it takes for as long as it lives, also while it waits.
 
 ## Task types
 
@@ -31,12 +31,16 @@ Keep a worker open only when starting costs about as much as the work, and there
 |---|---|
 | `takes` | What one task uses while it runs, in the machine's resource names (`threads`, `memory_gb`, `gpu`, `gpu_memory_gb`, `nvenc`) or the source's own counters. Only on a `process` type |
 | `needs` | Allowances that must be on: `can_appear_on_desktop` if it opens a window, `can_take_focus` if it takes the keyboard |
-| `timeout_s` | How long a try may run before it and everything it started is killed |
+| `timeout_s` | How long a try may run before it and everything it started is killed. Set it far above the longest run you expect: it is there for a task that hangs. If one reaches it, fix the cause |
 | `retries` | Failed tries allowed after the first |
 | `low_priority` | Runs at low process priority |
+| `priority_adjust` | Added to the job's priority for this type's tasks: above 0 for a short step that frees something, below 0 for one that may wait for the job's others. It counts against every project's tasks, so keep it small |
+| `disk_gb` | The most one task writes, less what it deletes, for types that write gigabytes. It starts only when its drive has the room |
 | `exclusive` | Runs with nothing else on the whole machine, other projects included. For timing tests only |
 
 - **Measure `takes`, don't guess,** and give what it really uses. How many run at once follows from that. A number made bigger to hold others back also holds back other projects.
+- **When how much is written varies,** let the task that makes a fan-out's list give each entry a `disk_gb` of its own. It replaces the type's, for tasks of types that have one. A step that frees more than it writes gets no `disk_gb`, or a full drive would stop the very task that empties it.
+- **When a job's settings change what a type takes,** intake writes the other numbers into that job's copy of the type (`task_types` in the implied job).
 - **"Only one at a time"** for something the source alone shares, such as one writer to its results, is a counter: `"counters": { "writer": 1 }` in the manifest, and `"writer": 1` in `takes`.
 - What a task takes doesn't limit it: tell the program itself how many threads to use.
 
@@ -98,7 +102,7 @@ How many workers there are isn't a setting: another starts when tasks are ready 
 ### What to expect of it
 
 - **Many jobs, one worker.** It may hold tasks of several jobs and of every task type of its worker type. Keep per-job things in `job.kept`, not in globals. `job.input` has the job's `settings`, `carried`, `part` and `params`, and its `type` tells task types apart.
-- **It is a program of the source's, started from the source's root.** Its tasks have no work folder or `folders`. For files it needs a place of its own: pass `{scratch}` in its command.
+- **It is a program of the source's, started from the source's root.** Its tasks have no work or try folder. They share files with the job's other tasks in `job.input.job_dir`, [the job's folder](jobs.md#the-jobs-folder). For files of its own, pass `{scratch}` in its command.
 - **Standard output is for answers only.** `runRunner` sends `console.log` to the log; a program the runner starts must not write to the runner's standard output.
 - **`timeout_s` is how long it may hold tasks without finishing one.** Then it is killed.
 - **When it dies,** the task it was running counts a failed try, the others go back uncounted, and another worker starts. So one bad entry can't lose the rest, but a task must be safe to run twice.

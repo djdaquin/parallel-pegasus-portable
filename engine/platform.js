@@ -1,9 +1,9 @@
 // The only file with operating-system specific calls: process priority, keeping the machine awake, killing a process
-// tree, finding a program, spawn options, whether a process is alive, and a task that starts at logon.
+// tree, finding a program, a drive's free space, spawn options, whether a process is alive, and a task that starts at logon.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, statfsSync, statSync } from 'node:fs';
 import { constants, hostname, setPriority } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, join, parse, resolve } from 'node:path';
 const isWindows = process.platform === 'win32';
 export const hostName = () => hostname();
 // True while a process with this id exists. EPERM means it exists but belongs to someone else.
@@ -65,6 +65,16 @@ export function findProgram(name, root) {
             return hit;
     }
     return null;
+}
+// Null when it can't be read.
+export function readDisk(folder) {
+    try {
+        const { bavail, bsize } = statfsSync(folder);
+        return { drive: String(statSync(folder).dev), name: parse(resolve(folder)).root, free_gb: (bavail * bsize) / 2 ** 30 };
+    }
+    catch {
+        return null;
+    }
 }
 // Keeps the machine from sleeping until the returned function is called. The helper watches this process and exits on
 // its own if we die, so a crash never leaves the machine awake for good. Best effort: without it work still runs.

@@ -8,7 +8,7 @@ import { join, relative } from 'node:path';
 import { runCommand } from "./commands.js";
 import { checkImplied, NAME_RE, runBy } from "./definitions.js";
 import { ensureDir, isDir, listDir, move, readJson, removeTree, stamp, tryReadJson, writeJson, writeText } from "./files.js";
-import { dismissedFile, impliedFile, isOurs, partialDir, partialsIn, stateFile, submissionOf, taskDir, taskFile, whereIsName, writeErrorText } from "./jobs.js";
+import { cancelledFile, dismissedFile, impliedFile, isOurs, partialDir, partialsIn, stateFile, stoppedFile, submissionOf, taskDir, taskFile, whereIsName, writeErrorText } from "./jobs.js";
 // What `in` holds to take, in order: job files, and the folders of jobs put back. The other job folders may be inside it.
 // Of a folder that is only submitted to, no more than its own jobs put back by a retry.
 export function waitingIn(s) {
@@ -112,7 +112,7 @@ export function takeIn(s, path, submission, machine, log, over) {
         const state = { taken_in: new Date().toISOString(), runs: {} };
         if (submission) {
             // Its state first: that is how a crash from here on tells it from a dropped one. The service's copy goes last.
-            writeJson(stateFile(out), { ...state, submission: submission.id });
+            writeJson(stateFile(out), { ...state, submission: submission.id, ...(submission.priority === undefined ? {} : { priority: submission.priority }) });
             copyFileSync(path, join(out, 'job.json'));
         }
         else {
@@ -150,9 +150,28 @@ function resume(s, dir, log, over) {
     }
     removeTree(join(dir, 'error.txt'));
     removeTree(dismissedFile(dir));
+    removeTree(stoppedFile(dir));
+    removeTree(cancelledFile(dir));
     move(dir, join(s.folders.pending, name));
     log(`intake: ${s.key}/${name} resumed`);
     over(name, null);
+}
+// Puts the stop mark in a job's folder, or takes it away.
+export function markStopped(dir, stopped) {
+    if (stopped)
+        writeText(stoppedFile(dir), `${new Date().toISOString()}\n`);
+    else
+        removeTree(stoppedFile(dir));
+}
+// Puts the cancel mark in a job's folder.
+export function markCancelled(dir) {
+    writeText(cancelledFile(dir), `${new Date().toISOString()}\n`);
+}
+// Gives a job that no JobRun has in memory another priority. Returns its state.
+export function givePriority(dir, priority) {
+    const state = { ...readJson(stateFile(dir)), priority };
+    writeJson(stateFile(dir), state);
+    return state;
 }
 // Takes a failed job out of what is shown, and leaves the rest of its folder.
 export function dismiss(dir) {

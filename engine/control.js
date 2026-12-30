@@ -14,11 +14,24 @@ export const runFiles = (run) => ({
     runners: join(run, 'runners'), // each runner's log
 });
 const lockFile = (run) => join(run, 'engine.lock');
+// Where a source asks for parts of a job to be dropped, in its own runtime folder: a file of any name ending in .json,
+// { job, parts: [<part name>] }. A part none of whose tasks has started is cancelled; any other plays to its end. The
+// engine removes the file once it has done so, and logs what came of it. One for a job that is pending or stopped waits
+// until that job goes on.
+export const cancelFolder = (sourceRun) => join(sourceRun, 'cancel');
 export const RESTART_CODE = 75; // the engine's exit code when it was asked to restart
 // The one allowance the engine itself needs: while it is off, job files wait untouched in their source's `in`.
 export const TAKES_IN = 'takes_in_new_jobs';
 // The source of a name: what the engine calls it, or any spelling of its path.
 export const findSource = (sources, name) => sources.find((s) => s.id === name) ?? sources.find((s) => samePath(s.path, name));
+// The off that keeps a job from going on, for people, null when none does.
+export function offFor(beat, source, stopped) {
+    if (beat?.on === false)
+        return 'the queue is off';
+    if (beat?.sources.find((s) => s.id === source)?.on === false)
+        return 'its source is off';
+    return stopped ? 'it is stopped' : null;
+}
 // Who holds a source's lock, null when nobody does. A live process id could be a reused one, so the holder's
 // heartbeat must be fresh too.
 export function lockHolder(sourceRun, deadAfterMs) {

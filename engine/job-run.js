@@ -3,9 +3,9 @@
 // and records each try's end. What runs when is the engine's business (engine.ts).
 import { appendFileSync, closeSync, cpSync, existsSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { isKeptOpen, runBy } from "./definitions.js";
+import { isAmount, isKeptOpen, isObject, runBy } from "./definitions.js";
 import { appendLine, ensureDir, listDir, readJson, tryReadJson, writeJson, writeText } from "./files.js";
-import { fanInFile, impliedFile, readRolledUp, stateFile, taskDir, taskFile, TASK_STATES, tryDir, workDir, } from "./jobs.js";
+import { fanInFile, impliedFile, jobPriority, readRolledUp, stateFile, taskDir, taskFile, TASK_STATES, tryDir, workDir, } from "./jobs.js";
 import { layOut } from "./layout.js";
 // When a crash left a task file in two state folders, the furthest state wins.
 const RANK = { pending: 0, running: 1, failed: 2, done: 3 };
@@ -21,6 +21,8 @@ export class JobRun {
     pending = new Set();
     fanOuts = new Map();
     failed = false;
+    stopped = false; // stopped while tasks of it ran: the engine lets go of it once they have ended
+    cancelled = false; // the engine ends what runs of it, then moves it to error. It is stopped too: nothing starts
     problem = null; // what stops the job itself, rather than a task of it
     unrolled = new Set(); // done, still with a file in tasks/done/
     complete = false;
@@ -40,6 +42,10 @@ export class JobRun {
         for (const s of TASK_STATES) {
             for (const f of listDir(taskDir(dir, s))) {
                 const t = readJson(join(taskDir(dir, s), f));
+                if (this.state.cancelled_parts?.includes(t.scope)) {
+                    rmSync(taskFile(dir, s, t.id), { force: true });
+                    continue;
+                }
                 const have = this.tasks.get(t.id);
                 if (have && RANK[have.state] >= RANK[s]) {
                     rmSync(taskFile(dir, s, t.id), { force: true });
@@ -66,8 +72,18 @@ export class JobRun {
         this.failed = [...this.tasks.values()].some((e) => e.state === 'failed');
     }
     // Its place in the one order.
-    get priority() { return (this.implied.priority ?? this.source.manifest.default_priority) + this.offset; }
+    get priority() { return jobPriority(this.source, this.offset, this.implied, this.state); }
+    priorityOf(id) { return this.priority + (this.typeOf(id).priority_adjust ?? 0); }
     get key() { return `${this.source.key}/${this.name}`; }
+    // Whether more of it may start, a stop aside: after a task failed for good, only when its source finishes what can.
+    get goesOn() { return !this.problem && (!this.failed || this.source.manifest.on_failed_task === 'finish_what_can'); }
+    // Failed, with nothing left to start.
+    get over() { return this.failed && !(this.goesOn && this.pending.size > 0); }
+    // Its own priority from now on, before its source's offset.
+    setPriority(priority) {
+        this.state.priority = priority;
+        this.saveState();
+    }
     // Its source may have changed since the job was taken in, or last went on.
     noteRunBy() {
         const by = runBy(this.source);
@@ -132,8 +148,8 @@ export class JobRun {
             this.changed = true;
         }
     }
-    newTask(id, scope, item, type, entry_index, ready) {
-        const file = { id, job: this.name, scope, item, type, entry_index, ready, try: 0, failed_tries: 0, free_retry_used: false, worker: null, started: null, done_try: null, history: [] };
+    newTask(id, scope, item, type, entry_index, ready, disk_gb) {
+        const file = { id, job: this.name, scope, item, type, entry_index, ...(disk_gb === undefined ? {} : { disk_gb }), ready, try: 0, failed_tries: 0, free_retry_used: false, worker: null, started: null, done_try: null, history: [] };
         const e = { state: 'pending', file };
         this.setTask(e, 'pending', file);
         this.tasks.set(id, e);
@@ -143,13 +159,57 @@ export class JobRun {
         return t.done_try ? tryReadJson(join(tryDir(this.dir, id, t.done_try), 'result.json'), {}) : {};
     }
     // ---------- expanding ----------
-    layout() {
-        return layOut({ pre: [], parts: {}, post: [], ...definedOf(this.implied.items) }, this.implied.parts ?? [], (k) => this.state.runs[k]?.count, (t) => isKeptOpen(this.source, this.implied.task_types[t]));
+    layout(cancelled = this.state.cancelled_parts ?? []) {
+        return layOut({ pre: [], parts: {}, post: [], ...definedOf(this.implied.items) }, (this.implied.parts ?? []).map((p) => ({ ...p, cancelled: cancelled.includes(p.name) })), (k) => this.state.runs[k]?.count, (t) => isKeptOpen(this.source, this.implied.task_types[t]));
+    }
+    // Drops the parts none of whose tasks has started. The others named play to their end, and so does one the job can't
+    // be laid out without (a fan-out in post that runs over its list, say). Returns what came of each.
+    cancelParts(names) {
+        const out = { cancelled: [], kept: [], unknown: [] };
+        const started = new Set([...this.tasks.values()].filter((e) => e.state !== 'pending' || e.file.try > 0).map((e) => e.file.scope));
+        const before = this.state.cancelled_parts ?? [];
+        for (const name of new Set(names)) {
+            if (before.includes(name))
+                continue;
+            if (!this.implied.parts?.some((p) => p.name === name)) {
+                out.unknown.push(name);
+                continue;
+            }
+            let can = !started.has(name);
+            if (can)
+                try {
+                    this.layout([...before, ...out.cancelled, name]);
+                }
+                catch {
+                    can = false;
+                }
+            out[can ? 'cancelled' : 'kept'].push(name);
+        }
+        if (!out.cancelled.length)
+            return out;
+        const gone = new Set(out.cancelled);
+        for (const run of this.layout())
+            if (gone.has(run.scope)) {
+                delete this.state.runs[run.key];
+                this.fanOuts.delete(run.key);
+            }
+        // The state first: it is what counts, and a start removes any task file left behind.
+        this.state.cancelled_parts = [...before, ...out.cancelled];
+        this.saveState();
+        for (const [id, e] of this.tasks) {
+            if (!gone.has(e.file.scope))
+                continue;
+            rmSync(taskFile(this.dir, e.state, id), { force: true });
+            this.tasks.delete(id);
+            this.pending.delete(id);
+        }
+        this.changed = true;
+        return out;
     }
     // Makes everything whose waits are done: a task, a fan-out's or repeat's count (which lays out its contents, so the
     // layout is made again), a runner fan-out, a batch's next tasks. Returns whether every run of the job is done.
     advance(readyLow, readyHigh) {
-        if (this.failed)
+        if (!this.goesOn)
             return false;
         for (const fo of this.fanOuts.values())
             this.writeMore(fo, readyLow, readyHigh);
@@ -255,14 +315,25 @@ export class JobRun {
         return {
             source: this.source.id, job: this.name, kind, task, scope: run.scope, item: item.id, type: item.type,
             part: parts?.find((p) => p.name === run.scope) ?? null, entry: entry?.value ?? null, entry_index: entry?.index ?? null,
-            params: item.params ?? {}, settings: settings ?? {}, carried: carried ?? {}, deps,
+            params: item.params ?? {}, settings: settings ?? {}, carried: carried ?? {}, cancelled_parts: this.state.cancelled_parts ?? [], deps,
         };
+    }
+    // The disk space a task needs: its type's disk_gb, or its fan-out entry's own.
+    diskOf(type, entry, id) {
+        const { disk_gb } = this.implied.task_types[type];
+        const own = isObject(entry?.value) ? entry.value.disk_gb : undefined;
+        if (disk_gb === undefined || own === undefined)
+            return disk_gb;
+        if (!isAmount(own))
+            throw new Error(`task ${id}: its entry's disk_gb is ${JSON.stringify(own)}, not a number, 0 or more`);
+        return own;
     }
     // Writes one task: its work folder, then its pending file. Its id is its place in the layout, so doing it again
     // after a crash makes nothing twice. `lines` are a batch's own part of its first dep's fan-in.
     makeTask(run, id, entry, deps, lines) {
         if (this.tasks.has(id))
             return;
+        const disk_gb = this.diskOf(run.item.type, entry, id);
         const wd = workDir(this.dir, id);
         deps.forEach((d, n) => {
             if (!d.fan_in)
@@ -277,7 +348,7 @@ export class JobRun {
             }
         });
         writeJson(join(wd, 'input.json'), this.inputFor(run, id, run.item, entry, deps));
-        this.newTask(id, run.scope, run.item.id, run.item.type, entry?.index ?? null, now());
+        this.newTask(id, run.scope, run.item.id, run.item.type, entry?.index ?? null, now(), disk_gb);
     }
     makeFanOut(run, by, readyLow, readyHigh) {
         const inner = run.item.pipeline[0];
@@ -382,6 +453,10 @@ export class JobRun {
     input(id) {
         return readJson(join(workDir(this.dir, id), 'input.json'));
     }
+    // What a task is given: its input as kept, and where the job's folder is now.
+    given(input) {
+        return { ...input, job_dir: this.dir };
+    }
     isRunning(id, n) {
         const e = this.tasks.get(id);
         return e?.state === 'running' && e.file.try === n;
@@ -444,8 +519,10 @@ export class JobRun {
             if (given)
                 fix.add(given);
         }
-        fix.add(`To go on, ${this.source.submitted ? 'use the retry command' : `move this folder back into ${this.source.manifest.folders.in}`}: its done tasks are kept, the rest start over.`);
+        fix.add(howToGoOn(this.source));
         return { what, fix: [...fix] };
     }
 }
+// How a job in error is put back, for error.txt.
+export const howToGoOn = (s) => `To go on, ${s.submitted ? 'use the retry command' : `move this folder back into ${s.manifest.folders.in}`}: its done tasks are kept, the rest start over.`;
 const definedOf = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v != null));

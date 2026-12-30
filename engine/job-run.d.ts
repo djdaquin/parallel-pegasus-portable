@@ -1,6 +1,6 @@
 import { type ImpliedJob, type Source, type TaskType } from './definitions.ts';
 import { type JobState, type Outcome, type TaskFile, type TaskState } from './jobs.ts';
-import type { FanInLine, TaskInput } from './task.ts';
+import type { FanInLine, StoredInput, TaskInput } from './task.ts';
 export type TaskEntry = {
     state: TaskState;
     file: TaskFile;
@@ -10,7 +10,7 @@ export type RunnerFanOut = {
     item: string;
     type: string;
     entries: unknown[];
-    input: TaskInput;
+    input: StoredInput;
     width: number;
     next: number;
     done: Set<number>;
@@ -28,6 +28,8 @@ export declare class JobRun {
     pending: Set<string>;
     fanOuts: Map<string, RunnerFanOut>;
     failed: boolean;
+    stopped: boolean;
+    cancelled: boolean;
     problem: string | null;
     private unrolled;
     private complete;
@@ -35,7 +37,11 @@ export declare class JobRun {
     private log;
     constructor(source: Source, name: string, dir: string, offset: number, log: (line: string) => void);
     get priority(): number;
+    priorityOf(id: string): number;
     get key(): string;
+    get goesOn(): boolean;
+    get over(): boolean;
+    setPriority(priority: number): void;
     noteRunBy(): void;
     typeOf(id: string): TaskType;
     private loadFanOut;
@@ -45,6 +51,11 @@ export declare class JobRun {
     private newTask;
     private result;
     private layout;
+    cancelParts(names: string[]): {
+        cancelled: string[];
+        kept: string[];
+        unknown: string[];
+    };
     advance(readyLow: number, readyHigh: number): boolean;
     private listOf;
     private rounds;
@@ -54,13 +65,15 @@ export declare class JobRun {
     private entryOf;
     private depsFrom;
     private inputFor;
+    private diskOf;
     private makeTask;
     private makeFanOut;
     private fanOutDeps;
     private batch;
     private writeMore;
     startTry(id: string, worker: string): number;
-    input(id: string): TaskInput;
+    input(id: string): StoredInput;
+    given(input: StoredInput): TaskInput;
     isRunning(id: string, n: number): boolean;
     fanIn(fo: RunnerFanOut, id: string, line: FanInLine): void;
     endTry(id: string, n: number, end: {
@@ -75,3 +88,4 @@ export declare class JobRun {
         fix: string[];
     };
 }
+export declare const howToGoOn: (s: Source) => string;

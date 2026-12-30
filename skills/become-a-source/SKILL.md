@@ -1,6 +1,6 @@
 ---
 name: become-a-source
-description: Move a project onto Parallel Pegasus, the queue service that shares one PC between projects, or change how it uses it. Use when asked to register this repo as a source, replace its own queue with Parallel Pegasus, write or fix parallel_pegasus.source.json, its intake, launcher, task types or runners, or find out why its jobs are held or refused.
+description: Move a project onto Parallel Pegasus, the queue service that shares one PC between projects, or change how it uses it. Use when asked to register this repo as a source, replace its own queue with Parallel Pegasus, write or fix parallel_pegasus.source.json, its intake, launcher, task types or runners, choose or write its check jobs, or find out why its jobs are held or refused.
 ---
 
 # Become a source of Parallel Pegasus
@@ -19,7 +19,7 @@ So a source's own scheduler, workers, locks, modes and retry code are deleted, n
 - **Never edit Parallel Pegasus** from here, neither its repo nor `node_modules/parallel-pegasus`. If the source needs something the engine doesn't have, stop and tell the owner what is missing, as a generic field that names nothing of this source.
 - **Ask the owner before** registering or unregistering, restarting the service, changing a limit, preset or the source's priority offset, and before stopping or draining a queue that is in use.
 - **Two queues never watch the same folders.** Until the switch (step 6), test only with private runs on a copy or a test folder, never on the live job folders.
-- Never write in the service's files or in a job's folder. Control goes through the command; facts come from `status --json`.
+- Never write in the service's files. In a job's folder only the job's own tasks write, outside [the engine's names](../design-a-job/jobs.md#the-jobs-folder). Control goes through the command; facts come from `status --json`.
 
 ## The reference
 
@@ -48,6 +48,7 @@ List what the source has today: job kinds, task types with their costs and timeo
 | Tiny bookkeeping tasks | `"worker": "light"` |
 | Shows a window, takes focus | `needs` |
 | Setup before the queue starts | `prepare`. It runs each time the source goes from idle to working, so it must end at once when nothing changed |
+| A smoke test, or a job run by hand to see that all is well | A [check job](#keep-check-jobs) |
 | "These jobs must not overlap" | Nothing: jobs never wait for each other. They prepare what they add without holding anything; one last task takes a `counters` entry, reads what is shared as it is then, picks the next version number and adds to it, or fails and changes nothing when the results no longer fit. To run one job after another, drop the second once the first is done |
 | Green, yellow, red modes | Nothing: the owner sets them for the whole machine |
 
@@ -136,9 +137,44 @@ npx parallel-pegasus status --source . --json    # jobs, tries, failures
 
 Move the source's queue tests onto private runs, each on a throwaway copy with small jobs.
 
+## Keep check jobs
+
+A source's **check jobs** are a few small job files it keeps to prove that the queue can run its work. The owner has them all run to see that every source works with a new version of the engine before relying on it, or at any other time. A source without them finds out from its real jobs, so **recommend them to the owner** when moving a project over.
+
+Put them in a folder of the repo, committed, and name it in the manifest: `"checks": "queue/checks"`. It can't be one of `folders`. Each is an ordinary job file, `<check>.json`:
+
+```json
+{ "kind": "hello", "who": "the checks" }
+```
+
+```powershell
+npx parallel-pegasus checks . --wait     # this folder's, registered or not; 0 only when every one finished
+```
+
+A copy of each is submitted as `check-<file>-<time>`, at a high priority of its own. Everything else is as for any job: intake, limits, allowances, and a failed one stays until it is retried or dismissed. With no service to reach, copy the files into `in` and use a private run.
+
+**Which to propose: the bare minimum that proves Parallel Pegasus works with this project,** never that its work is any good. Usually that is two or three jobs:
+
+1. **Its test suite,** if it runs as a job: the job that runs its unit tests.
+2. **One tiny job through the real path:** intake, launcher, a task, a result. Prefer a kind that already does little; if none does, a small kind made for this.
+3. **A kept-open worker's runner,** if it has one and the tiny job doesn't use it: a job of two or three entries.
+
+Add another only for a way of using the engine that none of these goes through and that the project can't work without. **Never a real piece of work:** no whole render, batch or data run, and nothing that takes hours. Minutes for all of them together is the aim, the test suite aside. If a kind can't be made that small, leave it out and tell the owner so.
+
+Show the owner the list, with how long each takes, and let them choose.
+
+**What makes a good one:**
+
+- **It proves its own result.** The engine knows only whether the job finished. End with a task that reads what the others made and fails, saying why, if it is wrong.
+- **It is small.** It goes ahead of other work, so give it the fewest entries and the shortest input that still go through the real path (a few frames, not a video): no fake launcher, no special case for checks in intake.
+- **It leaves nothing in the real results,** and can be run any number of times: results go in the job's folder or a place for tests. If a kind can only write to the real ones, give it a setting for where.
+- **It stands alone.** Its input is in the repo, or made by its first task, and its job file names nothing by a path relative to itself, since a copy is run.
+
+An engine from before check jobs holds a source whose manifest has `checks`. So add it once both the version this project depends on and the one the service runs know the field (`checksIn` is in the package's `engine/jobs.js`; `parallel-pegasus` lists `checks` among its commands). Ask the owner which version the service runs.
+
 ## 5. Point its tools at the queue
 
-- Its site and status command take queue facts from `status --source <id> --json` and add their own. They may drop jobs in, retry the source's own jobs and switch the source itself on or off, and nothing else.
+- Its site and status command take queue facts from `status --source <id> --json` and add their own. They may drop jobs in, switch the source itself on or off, and retry, dismiss, stop, resume, cancel or change the priority of its own jobs, and nothing else. Offer the ones that are useful; none is required.
 - **Say where the service is:** the installed package has no service of its own, so every service command needs `PARALLEL_PEGASUS_HOME` (or `--home`) set to the owner's Parallel Pegasus checkout. Keep that path in the source's untracked local settings, never in git.
 - Rewrite its docs, `CLAUDE.md` and skills that describe the old queue, including any rule to ignore other queues. Its own job skill keeps what is the source's: its kinds, results and failures.
 - **Add one line to its root `CLAUDE.md`:** `@node_modules/parallel-pegasus/AGENTS.md`, outside backticks. It loads this package's rules for agents into every session and points at these skills, since agents don't find skills in `node_modules` by themselves. Don't copy its rules into the source.
@@ -158,7 +194,7 @@ npx parallel-pegasus status --home <Parallel Pegasus checkout>
 
 It refuses with every problem at once: fix them all and run it again. A running service picks the source up without a restart, and the source shows on the Sources page of the Parallel Pegasus site.
 
-4. Run one small real job through the service and check its result where the source keeps results. Only then call it done.
+4. Run one small real job through the service and check its result where the source keeps results. Then run its [check jobs](#keep-check-jobs). Only then call it done.
 
 To undo: `unregister <id>`, once it has no job pending or running.
 

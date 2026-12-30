@@ -2,17 +2,21 @@ import { type EngineBeat, type Steering, type WorkerView } from './control.ts';
 import { type Source, type WorkerType } from './definitions.ts';
 import { type JobPlace, type TaskFile, type TaskState } from './jobs.ts';
 import { type Run } from './layout.ts';
+export type JobShown = JobPlace | 'stopping' | 'stopped' | 'cancelling' | 'cancelled';
 export type JobStatus = {
     source: string;
     name: string;
     kind: string;
     memo: string | null;
-    state: JobPlace;
+    state: JobShown;
     taken_in: string;
     priority: number;
+    own_priority: number;
+    came_with: number | null;
     tasks: Record<TaskState | 'to_come', number>;
     time_left_s: number | null;
     waits_for: string | null;
+    cancelled_parts: string[];
 };
 export type Status = {
     engine: {
@@ -34,7 +38,8 @@ export type Status = {
     sources: (EngineBeat['sources'][number] & {
         label: string;
         in: number;
-        jobs: Record<JobPlace, number>;
+        jobs: Record<JobShown, number>;
+        checks: number;
     })[];
     jobs: JobStatus[];
     refused: {
@@ -88,6 +93,8 @@ export type Definitions = {
         timeout_s: number;
         retries: number;
         exclusive: boolean;
+        priority_adjust: number;
+        disk_gb: number | null;
     }[];
 };
 export declare function readDefinitions(s: Source): Definitions;

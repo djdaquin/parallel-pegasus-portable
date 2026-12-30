@@ -36,4 +36,5 @@ export type Run = {
 export declare function layOut(items: Items, parts: {
     name: string;
     type: string;
+    cancelled?: boolean;
 }[], count: (key: string) => number | undefined, keptOpen: (type: string) => boolean): Run[];

@@ -6,6 +6,7 @@ export declare const runFiles: (run: string) => {
     workers: string;
     runners: string;
 };
+export declare const cancelFolder: (sourceRun: string) => string;
 export declare const RESTART_CODE = 75;
 export declare const TAKES_IN = "takes_in_new_jobs";
 export type SourceRef = {
@@ -21,6 +22,7 @@ export type Submission = {
     source: string;
     name: string;
     file: string;
+    priority?: number;
 };
 export type Answer = {
     source: string;
@@ -39,6 +41,7 @@ export type Steering = {
     submissions: Submission[];
 };
 export declare const findSource: (sources: SourceRef[], name: string) => SourceRef | undefined;
+export declare function offFor(beat: Pick<EngineBeat, 'on' | 'sources'> | null, source: string, stopped: boolean): string | null;
 export type WorkerView = {
     id: string;
     pid: number;

@@ -14,13 +14,16 @@
 //                    (the command starts its runner) and needs linger_s; without, it runs one task per process
 //   counters         { <name>: size }
 //   prepare          [{ name, command, timeout_s }]
+//   checks           a folder of job files that show the source works here, <check>.json each, not one of `folders`: the
+//                    checks command submits a copy of each (checksIn, jobs.ts)
 //   default_priority a job's priority when its implied job has none
-//   on_failed_task   stop: nothing more of a job starts once one of its tasks failed
+//   on_failed_task   what a job does once one of its tasks has failed for good: stop (the default), nothing more of it
+//                    starts; finish_what_can, every task that doesn't wait for the failed one still runs first
 //
 // A command is a list: a program (`node` is the engine's own Node, a path is from the source's root, anything else is
 // on the PATH) and its arguments. Arguments and env values are templates, filled with absolute paths and values:
 //   everywhere      {source}
-//   a task          {task_file} {work_dir} {try_dir} {scratch} {try} {type}
+//   a task          {task_file} {job_dir} {work_dir} {try_dir} {scratch} {try} {type}
 //   a runner        {scratch}
 //   intake          {file} {out}
 // task.env also goes to runners, less the entries that use a value a runner doesn't have.
@@ -35,6 +38,9 @@
 //   retries         failed tries allowed after the first
 //   low_priority    run at low process priority (a kept-open worker type sets its own)
 //   exclusive       runs alone on the machine (not on a kept-open worker)
+//   priority_adjust added to its job's priority for this type's tasks, below 0 to go after the job's others
+//   disk_gb         the most one task writes on its job's drive, less what it deletes, in GB of 2^30 bytes (not on a kept-open
+//                   worker). In a fan-out whose entry is an object with a disk_gb of its own, that is used instead
 //   doc             for people
 //
 // An implied job, implied_job.json:
@@ -47,13 +53,13 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { listDir, readJson, tryReadJson } from "./files.js";
+import { isDir, listDir, readJson, tryReadJson } from "./files.js";
 import { layOut } from "./layout.js";
 import { findProgram } from "./platform.js";
 export const CONTRACT = 1;
 export const MANIFEST = 'parallel_pegasus.source.json';
 export const isObject = (v) => typeof v === 'object' && v !== null && !Array.isArray(v);
-const isAmount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+export const isAmount = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0;
 const isStrings = (v) => Array.isArray(v) && v.every((x) => typeof x === 'string');
 // Names become file and folder names, and parts of task ids.
 export const NAME_RE = /^[a-z0-9_][a-z0-9_-]{0,63}$/i;
@@ -69,7 +75,7 @@ export function takesOf(s, t) {
 }
 export const needsOf = (s, t) => [...(t.needs ?? []), ...(s.workerTypes[workerOf(t)]?.needs ?? [])];
 // ---------- templates ----------
-const TASK_VALUES = ['source', 'task_file', 'work_dir', 'try_dir', 'scratch', 'try', 'type'];
+const TASK_VALUES = ['source', 'task_file', 'job_dir', 'work_dir', 'try_dir', 'scratch', 'try', 'type'];
 const RUNNER_VALUES = ['source', 'scratch'];
 const INTAKE_VALUES = ['source', 'file', 'out'];
 const PREPARE_VALUES = ['source'];
@@ -132,7 +138,7 @@ function checkNeeds(where, needs, machine, problems) {
         if (!(a in machine.allowances))
             problems.push(`${where}: the machine has no allowance '${a}'`);
 }
-const TASK_TYPE_KEYS = ['worker', 'command', 'takes', 'needs', 'share', 'timeout_s', 'retries', 'low_priority', 'exclusive', 'doc'];
+const TASK_TYPE_KEYS = ['worker', 'command', 'takes', 'needs', 'share', 'timeout_s', 'retries', 'low_priority', 'exclusive', 'priority_adjust', 'disk_gb', 'doc'];
 function checkTaskType(where, t, s, machine, problems) {
     if (!isObject(t)) {
         problems.push(`${where} must be an object`);
@@ -152,6 +158,10 @@ function checkTaskType(where, t, s, machine, problems) {
     for (const k of ['low_priority', 'exclusive'])
         if (t[k] !== undefined && typeof t[k] !== 'boolean')
             problems.push(`${where}: ${k} must be true or false`);
+    if (t.priority_adjust !== undefined && !Number.isFinite(t.priority_adjust))
+        problems.push(`${where}: priority_adjust must be a number`);
+    if (t.disk_gb !== undefined && !isAmount(t.disk_gb))
+        problems.push(`${where}: disk_gb must be a number, 0 or more`);
     if (worker === 'process')
         checkTakes(`${where}: takes`, t.takes, { ...machine.resources, ...s.counters }, problems);
     else if (t.takes !== undefined)
@@ -161,7 +171,7 @@ function checkTaskType(where, t, s, machine, problems) {
     if (kept) {
         if (!(typeof t.share === 'number' && t.share > 0))
             problems.push(`${where}: a kept-open worker's type needs share, a number above 0`);
-        for (const k of ['exclusive', 'command', 'low_priority'])
+        for (const k of ['exclusive', 'command', 'low_priority', 'disk_gb'])
             if (t[k] !== undefined)
                 problems.push(`${where}: ${k} isn't for a kept-open worker's type`);
     }
@@ -269,7 +279,7 @@ function checkItems(where, items, parts, typeOf, s, problems) {
         problems.push(`${where}: ${e.message}`);
     }
 }
-const MANIFEST_KEYS = ['contract', 'id', 'name', 'folders', 'job_kinds', 'task_types', 'intake', 'task', 'worker_types', 'counters', 'prepare', 'default_priority', 'on_failed_task'];
+const MANIFEST_KEYS = ['contract', 'id', 'name', 'folders', 'job_kinds', 'task_types', 'intake', 'task', 'worker_types', 'counters', 'prepare', 'checks', 'default_priority', 'on_failed_task'];
 const FOLDERS = ['in', 'pending', 'running', 'error', 'run'];
 const naming = (id, as) => ({ id, key: as?.id ?? id, submitted: as ? !as.registered : false });
 // Loads a source and checks everything it defines against the machine. Throws with every problem found.
@@ -296,8 +306,8 @@ export function loadSource(path, machine, as) {
         problems.push('name must be a name for people');
     if (typeof m.default_priority !== 'number')
         problems.push('default_priority must be a number');
-    if (m.on_failed_task !== undefined && m.on_failed_task !== 'stop')
-        problems.push("on_failed_task must be 'stop'");
+    if (m.on_failed_task !== undefined && !['stop', 'finish_what_can'].includes(m.on_failed_task))
+        problems.push("on_failed_task must be 'stop' or 'finish_what_can'");
     const inSource = (where, p) => {
         if (typeof p !== 'string' || !p || /^([\\/]|[a-z]:)/i.test(p) || p.split(/[\\/]/).includes('..')) {
             problems.push(`${where} must be a path inside the source`);
@@ -311,7 +321,14 @@ export function loadSource(path, machine, as) {
     const used = Object.values(folders).filter((p) => p !== null);
     if (new Set(used).size !== used.length)
         problems.push('folders: two of them are the same');
-    const s = { ...naming(m.id, as), root, manifest: m, folders, counters: {}, workerTypes: {} };
+    const checks = m.checks === undefined ? null : inSource('checks', m.checks);
+    if (checks !== null && checks !== root) {
+        if (used.includes(checks))
+            problems.push("checks: that is one of the source's job folders, whose files the engine moves");
+        else if (!isDir(checks))
+            problems.push(`checks: there is no folder ${m.checks}`);
+    }
+    const s = { ...naming(m.id, as), root, manifest: m, folders, checks, counters: {}, workerTypes: {} };
     if (m.counters !== undefined && !isObject(m.counters))
         problems.push('counters must be { <name>: <size>, … }');
     else
@@ -441,7 +458,7 @@ export function peekSource(path, as) {
     if (!isObject(m) || !isObject(m.folders) || !FOLDERS.every((k) => typeof m.folders[k] === 'string'))
         return null;
     const folders = { done: null, ...Object.fromEntries(Object.entries(m.folders).map(([k, p]) => [k, join(root, String(p))])) };
-    return { ...naming(m.id, as), root, manifest: m, folders, counters: isObject(m.counters) ? m.counters : {}, workerTypes: isObject(m.worker_types) ? m.worker_types : {} };
+    return { ...naming(m.id, as), root, manifest: m, folders, checks: typeof m.checks === 'string' ? join(root, m.checks) : null, counters: isObject(m.counters) ? m.counters : {}, workerTypes: isObject(m.worker_types) ? m.worker_types : {} };
 }
 const IMPLIED_KEYS = ['source', 'name', 'kind', 'priority', 'memo', 'settings', 'carried', 'parts', 'items', 'task_types', 'run_by'];
 // What a job is run by, for its implied job.

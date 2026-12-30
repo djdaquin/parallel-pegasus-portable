@@ -35,8 +35,9 @@ export type Manifest = {
     worker_types?: Record<string, WorkerType>;
     counters?: Record<string, number>;
     prepare?: PrepareStep[];
+    checks?: string;
     default_priority: number;
-    on_failed_task?: 'stop';
+    on_failed_task?: 'stop' | 'finish_what_can';
 };
 export type TaskType = {
     worker?: string;
@@ -48,6 +49,8 @@ export type TaskType = {
     retries: number;
     low_priority?: boolean;
     exclusive?: boolean;
+    priority_adjust?: number;
+    disk_gb?: number;
     doc?: string;
 };
 export type Part = {
@@ -84,10 +87,12 @@ export type Source = {
     folders: Record<Exclude<Folder, 'done'>, string> & {
         done: string | null;
     };
+    checks: string | null;
     counters: Record<string, number>;
     workerTypes: Record<string, WorkerType>;
 };
 export declare const isObject: (v: unknown) => v is Record<string, unknown>;
+export declare const isAmount: (v: unknown) => v is number;
 export declare const NAME_RE: RegExp;
 export declare const workerOf: (t: TaskType) => string;
 export declare const isKeptOpen: (s: Pick<Source, "workerTypes">, t: TaskType | undefined) => boolean;

@@ -9,6 +9,8 @@ export type Scheduler = {
     flush_ms: number;
     ready_low: number;
     ready_high: number;
+    min_free_gb: number;
+    checks_priority: number;
     keep_awake: boolean;
 };
 export type Settings = {

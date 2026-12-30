@@ -1,4 +1,4 @@
-// The engine's settings: the machine it may use (resources and allowances) and the scheduler's timings. defaults.json
+// The engine's settings: the machine it may use (resources and allowances) and the scheduler's settings. defaults.json
 // holds the defaults and ships with the engine. A private run's come from its `private_run`, then a settings file
 // ({ resources?, allowances?, scheduler? }, objects merged key by key), then the command line. The service's machine
 // comes from its config (service.ts).

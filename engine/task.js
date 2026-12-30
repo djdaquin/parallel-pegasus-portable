@@ -63,7 +63,7 @@ export async function runRunner(o) {
             return;
         const msg = JSON.parse(line);
         if (msg.type === 'job')
-            jobs.set(msg.key, { job: { key: msg.key, input: msg.input, kept: {} }, priority: msg.priority, ready: false });
+            jobs.set(msg.key, { about: jobs.get(msg.key)?.about ?? { job: { key: msg.key, input: msg.input, kept: {} }, ready: false }, priority: msg.priority });
         else if (msg.type === 'forget')
             jobs.delete(msg.key); // a task still held keeps its own reference
         else
@@ -77,11 +77,12 @@ export async function runRunner(o) {
         try {
             if (!known)
                 throw new Error(`nothing was sent about ${msg.key} before its task ${msg.i}`);
-            if (!known.ready) {
-                await o.job?.(known.job, kit);
-                known.ready = true;
+            const { about } = known;
+            if (!about.ready) {
+                await o.job?.(about.job, kit);
+                about.ready = true;
             } // a failed one is tried again by the next task
-            return { seq: msg.seq, ok: true, result: (await o.task(known.job, msg.entry, { i: msg.i, try: msg.try }, kit)) ?? {} };
+            return { seq: msg.seq, ok: true, result: (await o.task(about.job, msg.entry, { i: msg.i, try: msg.try }, kit)) ?? {} };
         }
         catch (e) {
             console.error(e);
