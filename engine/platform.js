@@ -1,7 +1,7 @@
 // The only file with operating-system specific calls: process priority, keeping the machine awake, killing a process
 // tree, finding a program, a drive's free space, spawn options, whether a process is alive, and a task that starts at logon.
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, statfsSync, statSync } from 'node:fs';
+import { accessSync, existsSync, statfsSync, statSync } from 'node:fs';
 import { constants, hostname, setPriority } from 'node:os';
 import { delimiter, join, parse, resolve } from 'node:path';
 const isWindows = process.platform === 'win32';
@@ -50,13 +50,24 @@ export function killTree(pid) {
         }
     }
 }
+// Whether a file is there. existsSync says no to a Microsoft Store app's program, an alias that Windows can start but
+// not follow.
+function isThere(file) {
+    try {
+        accessSync(file);
+        return true;
+    }
+    catch {
+        return false;
+    }
+}
 // The program a command's first word starts: `node` is the Node running the engine, a path is from `root`, and any
 // other name is looked up on the PATH. Null when it isn't there.
 export function findProgram(name, root) {
     if (name === 'node')
         return process.execPath;
     const endings = isWindows ? ['', '.exe', '.com'] : [''];
-    const find = (base) => endings.map((e) => base + e).find((f) => existsSync(f)) ?? null;
+    const find = (base) => endings.map((e) => base + e).find(isThere) ?? null;
     if (/[\\/]/.test(name))
         return find(resolve(root, name));
     for (const dir of (process.env.PATH ?? '').split(delimiter)) {
